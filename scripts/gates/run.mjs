@@ -319,8 +319,6 @@ if (!RAPIDO) {
   gateProprias()
 }
 
-const porId = new Map()
-for (const r of resumos) porId.set(r.id, r)
 console.log('Verificações:')
 for (const r of resumos) {
   const marca = r.n === 0 ? 'ok' : `${r.n} violação(ões)`
