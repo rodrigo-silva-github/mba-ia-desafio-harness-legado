@@ -53,9 +53,10 @@ repositório legado, isso transforma o hook num bloqueio geral no primeiro dia.
 
 **O que mudou.** O comando de gates ganhou o modo `--rapido` (só tipos e lint, na ordem de dez
 segundos), que é o que o hook roda; a verificação completa continua sendo `npm run gates`. E o
-`AGENTS.md` diz explicitamente que `--no-verify` é uma saída consciente durante uma migração — não um
-acidente silencioso. Os commits deste harness que passaram por cima do hook o fizeram de propósito e
-estão identificados na descrição do merge request.
+`AGENTS.md` registra, na seção "Antes de abrir um PR", que `--no-verify` é saída consciente para
+commit de harness durante uma migração — nunca um acidente silencioso, e o motivo vai na descrição do
+PR. Os commits deste harness que passaram por cima do hook o fizeram de propósito e estão
+identificados na descrição do merge request.
 
 **Commit:** `5c6c928` (comando de gates, regras próprias e hook).
 
