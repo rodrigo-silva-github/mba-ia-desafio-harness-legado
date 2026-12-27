@@ -118,7 +118,8 @@ export function regraG12(root) {
 export function regraG13(root) {
   const violacoes = []
   const permitido = 'web/src/api/client.ts'
-  const regexFetch = /(^|[^\w.$])fetch\s*\(/
+  // Casa `fetch(` e `window.fetch(`, mas não `apiFetch(`/`prefetch(` (caractere de palavra colado).
+  const regexFetch = /(^|[^\w$])fetch\s*\(/
   for (const abs of varrerArquivos(path.join(root, 'web/src'), ['.ts', '.tsx'])) {
     const r = rel(root, abs)
     if (r === permitido) continue
