@@ -1,21 +1,7 @@
-import { apiFetch, getToken } from './client'
-import type { TicketCategory, TicketPriority, TicketStatus, TriageStatus } from '../../../api/src/domain/ticket'
+import { apiDownload, apiFetch, apiUpload } from './client'
+import type { Ticket } from '../domain/ticket'
 
-export type Ticket = {
-  id: string
-  title: string
-  description: string
-  status: TicketStatus
-  category: TicketCategory | null
-  priority: TicketPriority | null
-  triageStatus: TriageStatus
-  customerId: string
-  assigneeId: string | null
-  createdAt: string
-  updatedAt: string
-}
-
-export type Reply = {
+type Reply = {
   id: string
   ticketId: string
   authorId: string
@@ -73,15 +59,12 @@ export function suggestReply(id: string) {
   return apiFetch<{ suggestion: string }>(`/tickets/${id}/suggest-reply`, { method: 'POST' })
 }
 
-export async function uploadAttachment(id: string, file: File) {
+export function uploadAttachment(id: string, file: File) {
   const form = new FormData()
   form.append('file', file)
-  const res = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:4000'}/api/tickets/${id}/attachments`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${getToken()}` },
-    body: form,
-  })
-  const data = await res.json()
-  if (!res.ok) throw new Error(data.message || 'Falha no upload')
-  return data as Attachment
+  return apiUpload<Attachment>(`/tickets/${id}/attachments`, form)
+}
+
+export function downloadAttachment(id: string) {
+  return apiDownload(`/attachments/${id}/download`)
 }
