@@ -1,0 +1,2 @@
+// Auditoria de escopo (G5): acesso por optional chaining + chave computada.
+export const modoIa = process?.['env']?.NODE_ENV

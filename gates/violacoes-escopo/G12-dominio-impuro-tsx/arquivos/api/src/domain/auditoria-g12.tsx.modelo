@@ -1,0 +1,4 @@
+// Auditoria de escopo (G12): domínio impuro — .tsx importando ../config/env.
+import { env } from '../config/env'
+
+export const porta = env.PORT
