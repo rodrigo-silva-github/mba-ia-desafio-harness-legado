@@ -1,16 +1,23 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import type { Request } from 'express'
-import { HttpError } from '../http/errors'
+import { env } from '../config/env'
+import { HttpError } from '../domain/errors'
 import { CurrentUser } from '../domain/ticket'
 import { AttachmentRepository } from '../repositories/attachment-repository'
 import { TicketService } from './ticket-service'
 
-const uploadDir = process.env.UPLOAD_DIR || '/tmp/balcao/uploads'
+const uploadDir = env.UPLOAD_DIR
 
 const MAX_SIZE = 5 * 1024 * 1024
 const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'application/pdf', 'text/plain']
+
+type UploadedFile = {
+  originalname: string
+  mimetype: string
+  size: number
+  buffer: Buffer
+}
 
 export class AttachmentService {
   constructor(
@@ -18,11 +25,10 @@ export class AttachmentService {
     private tickets: TicketService,
   ) {}
 
-  async upload(req: Request, ticketId: string) {
-    const user: CurrentUser = (req as any).user
-    await this.tickets.getById(user, ticketId)
+  async upload(input: { user: CurrentUser; file?: UploadedFile }, ticketId: string) {
+    await this.tickets.getById(input.user, ticketId)
 
-    const file = req.file
+    const file = input.file
     if (!file) {
       throw new HttpError(422, 'validation_error', 'Envie o arquivo no campo file')
     }
@@ -39,7 +45,7 @@ export class AttachmentService {
 
     return this.attachments.create({
       ticketId,
-      uploaderId: user.id,
+      uploaderId: input.user.id,
       originalName: file.originalname,
       storedName,
       mimeType: file.mimetype,
@@ -54,7 +60,7 @@ export class AttachmentService {
     }
     try {
       await this.tickets.getById(user, attachment.ticketId)
-    } catch (err) {
+    } catch {
       throw new HttpError(404, 'not_found', 'Anexo não encontrado')
     }
     return { attachment, filePath: path.join(uploadDir, attachment.storedName) }

@@ -2,19 +2,35 @@ import { describe, expect, it } from 'vitest'
 import { AuthService, EmailTakenError, InvalidCredentialsError } from './auth-service'
 import { NewUser, UserRepository } from '../repositories/user-repository'
 
+type FakeUser = {
+  id: string
+  name: string
+  email: string
+  passwordHash: string
+  role: 'customer' | 'agent' | 'admin'
+  createdAt: Date
+}
+
 class FakeUserRepository implements UserRepository {
-  users: any[] = []
+  users: FakeUser[] = []
 
   async findById(id: string) {
-    return this.users.find((u) => u.id === id) || null
+    return this.users.find((u) => u.id === id) ?? null
   }
 
   async findByEmail(email: string) {
-    return this.users.find((u) => u.email === email) || null
+    return this.users.find((u) => u.email === email) ?? null
   }
 
-  async create(data: NewUser): Promise<any> {
-    const user = { id: `u${this.users.length + 1}`, role: 'customer', createdAt: new Date(), ...data }
+  async create(data: NewUser) {
+    const user: FakeUser = {
+      id: `u${this.users.length + 1}`,
+      role: data.role ?? 'customer',
+      createdAt: new Date(),
+      name: data.name,
+      email: data.email,
+      passwordHash: data.passwordHash,
+    }
     this.users.push(user)
     return user
   }
@@ -43,5 +59,12 @@ describe('AuthService', () => {
     await expect(service.login({ email: 'maria@x.com', password: 'errada123' })).rejects.toBeInstanceOf(
       InvalidCredentialsError,
     )
+  })
+
+  it('devolve o usuário por id e null quando não existe', async () => {
+    const service = new AuthService(new FakeUserRepository())
+    const created = await service.register({ name: 'Maria', email: 'maria@x.com', password: '12345678' })
+    await expect(service.getById(created.id)).resolves.toEqual(created)
+    await expect(service.getById('nao-existe')).resolves.toBeNull()
   })
 })
