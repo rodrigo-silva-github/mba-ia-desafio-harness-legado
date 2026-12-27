@@ -3,9 +3,21 @@ import bcrypt from 'bcryptjs'
 
 const prisma = new PrismaClient()
 
+/**
+ * Seed idempotente: pode rodar quantas vezes for preciso no mesmo banco, sem
+ * estourar "Unique constraint failed" e sem duplicar dados. Os tres usuarios
+ * sao criados/atualizados com upsert (chave: e-mail) e os chamados de exemplo
+ * so sao criados se ainda nao existirem.
+ */
 async function main() {
-  const admin = await prisma.user.create({
-    data: {
+  const admin = await prisma.user.upsert({
+    where: { email: 'admin@balcao.dev' },
+    update: {
+      name: 'Admin',
+      passwordHash: await bcrypt.hash('Admin@123', 10),
+      role: 'admin',
+    },
+    create: {
       name: 'Admin',
       email: 'admin@balcao.dev',
       passwordHash: await bcrypt.hash('Admin@123', 10),
@@ -13,8 +25,14 @@ async function main() {
     },
   })
 
-  const agent = await prisma.user.create({
-    data: {
+  const agent = await prisma.user.upsert({
+    where: { email: 'agente@balcao.dev' },
+    update: {
+      name: 'Ana Atendente',
+      passwordHash: await bcrypt.hash('Agente@123', 10),
+      role: 'agent',
+    },
+    create: {
       name: 'Ana Atendente',
       email: 'agente@balcao.dev',
       passwordHash: await bcrypt.hash('Agente@123', 10),
@@ -22,8 +40,14 @@ async function main() {
     },
   })
 
-  const customer = await prisma.user.create({
-    data: {
+  const customer = await prisma.user.upsert({
+    where: { email: 'cliente@balcao.dev' },
+    update: {
+      name: 'Carlos Cliente',
+      passwordHash: await bcrypt.hash('Cliente@123', 10),
+      role: 'customer',
+    },
+    create: {
       name: 'Carlos Cliente',
       email: 'cliente@balcao.dev',
       passwordHash: await bcrypt.hash('Cliente@123', 10),
@@ -31,48 +55,63 @@ async function main() {
     },
   })
 
-  await prisma.ticket.create({
-    data: {
-      title: 'Não consigo emitir a segunda via do boleto',
-      description: 'Quando clico em segunda via aparece uma tela em branco. Preciso pagar até sexta.',
-      customerId: customer.id,
-    },
+  const secondCopyTicket = await prisma.ticket.findFirst({
+    where: { title: 'Não consigo emitir a segunda via do boleto' },
   })
-
-  await prisma.ticket.create({
-    data: {
-      title: 'Erro ao salvar o perfil',
-      description: 'Ao alterar o telefone no perfil aparece a mensagem "erro inesperado".',
-      status: 'in_progress',
-      category: 'technical',
-      priority: 'medium',
-      triageStatus: 'done',
-      customerId: customer.id,
-      assigneeId: agent.id,
-      replies: {
-        create: [{ authorId: agent.id, body: 'Oi, Carlos! Já estamos olhando o problema.' }],
+  if (!secondCopyTicket) {
+    await prisma.ticket.create({
+      data: {
+        title: 'Não consigo emitir a segunda via do boleto',
+        description: 'Quando clico em segunda via aparece uma tela em branco. Preciso pagar até sexta.',
+        customerId: customer.id,
       },
-    },
-  })
+    })
+  }
 
-  await prisma.ticket.create({
-    data: {
-      title: 'Dúvida sobre troca de senha',
-      description: 'Qual o tamanho mínimo de senha que o sistema aceita?',
-      status: 'resolved',
-      category: 'account',
-      priority: 'low',
-      triageStatus: 'done',
-      customerId: customer.id,
-      assigneeId: agent.id,
-      replies: {
-        create: [
-          { authorId: agent.id, body: 'A senha precisa ter pelo menos 8 caracteres.' },
-          { authorId: customer.id, body: 'Obrigado!' },
-        ],
-      },
-    },
+  const profileTicket = await prisma.ticket.findFirst({
+    where: { title: 'Erro ao salvar o perfil' },
   })
+  if (!profileTicket) {
+    await prisma.ticket.create({
+      data: {
+        title: 'Erro ao salvar o perfil',
+        description: 'Ao alterar o telefone no perfil aparece a mensagem "erro inesperado".',
+        status: 'in_progress',
+        category: 'technical',
+        priority: 'medium',
+        triageStatus: 'done',
+        customerId: customer.id,
+        assigneeId: agent.id,
+        replies: {
+          create: [{ authorId: agent.id, body: 'Oi, Carlos! Já estamos olhando o problema.' }],
+        },
+      },
+    })
+  }
+
+  const passwordTicket = await prisma.ticket.findFirst({
+    where: { title: 'Dúvida sobre troca de senha' },
+  })
+  if (!passwordTicket) {
+    await prisma.ticket.create({
+      data: {
+        title: 'Dúvida sobre troca de senha',
+        description: 'Qual o tamanho mínimo de senha que o sistema aceita?',
+        status: 'resolved',
+        category: 'account',
+        priority: 'low',
+        triageStatus: 'done',
+        customerId: customer.id,
+        assigneeId: agent.id,
+        replies: {
+          create: [
+            { authorId: agent.id, body: 'A senha precisa ter pelo menos 8 caracteres.' },
+            { authorId: customer.id, body: 'Obrigado!' },
+          ],
+        },
+      },
+    })
+  }
 
   console.log(`seed ok: ${admin.email}, ${agent.email}, ${customer.email}`)
 }
