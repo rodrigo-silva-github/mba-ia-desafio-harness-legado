@@ -74,7 +74,7 @@ cita branch: o Git cria uma branch nova a partir do `HEAD` atual.
 (`git worktree add ../copia-b`), que é o mesmo caminho que a subida por cópia espera. O antigo
 "passo a passo em três terminais" saiu da documentação.
 
-**Commit:** o da documentação para agentes (`AGENTS.md` + `README.md`).
+**Commit:** `3c932e8` (o `AGENTS.md` e o `CLAUDE.md`); o `README.md` saiu em `a070e15`.
 
 ---
 
