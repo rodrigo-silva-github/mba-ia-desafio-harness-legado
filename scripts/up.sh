@@ -15,7 +15,7 @@ ROOT="$(repo_root)"
 cd "$ROOT"
 
 DEV_DIR="$ROOT/.dev"
-RUN_DIR="$DEV_DIR/run"
+RUN_DIR="${BALCAO_RUN_DIR:-$DEV_DIR/run}"
 LOG_DIR="$DEV_DIR/logs"
 UPLOAD_DIR="$DEV_DIR/uploads"
 PORTS_FILE="$DEV_DIR/ports.env"
@@ -43,19 +43,9 @@ install_deps() {
 }
 
 # Sobe um processo em background com nohup, pidfile em .dev/run e log em
-# .dev/logs. Se ja estiver no ar (pidfile vivo), nao sobe de novo.
-start_bg() {
-  local name="$1" workdir="$2"; shift 2
-  local pidfile="$RUN_DIR/$name.pid" logfile="$LOG_DIR/$name.log"
-  local old
-  old="$(cat "$pidfile" 2>/dev/null || true)"
-  if pid_alive "$old"; then
-    echo "    $name: ja no ar (pid $old)"
-    return 0
-  fi
-  ( cd "$workdir" || exit 1; nohup "$@" >"$logfile" 2>&1 & echo $! >"$pidfile" )
-  echo "    $name: iniciado (pid $(cat "$pidfile"))"
-}
+# .dev/logs. A decisao de "ja esta no ar" e por IDENTIDADE do processo (PID +
+# inicio): o start_bg de lib.sh so considera no ar um pidfile desta copia e
+# substitui pidfile obsoleto/estrangeiro. Ver scripts/lib.sh.
 
 # --- 1. portas ------------------------------------------------------------
 COPY_SLUG=""; API_PORT=""; WEB_PORT=""; POSTGRES_PORT=""
@@ -71,12 +61,14 @@ reuse=1
 [ -n "${POSTGRES_PORT:-}" ] || reuse=0
 
 if [ "$reuse" = 1 ]; then
-  # Reusa se a porta estiver livre ou ocupada por algo nosso (pid/postgres da copia).
+  # Reusa se a porta estiver livre ou ocupada por algo NOSSO (pid desta copia,
+  # conferido por identidade — PID + inicio — para nao confundir com PID
+  # reutilizado — ou pelo postgres do projeto docker).
   if ! port_is_free "$API_PORT"; then
-    pid_alive "$(cat "$RUN_DIR/api.pid" 2>/dev/null || true)" || reuse=0
+    pidfile_pertence_a_copia "$RUN_DIR/api.pid" || reuse=0
   fi
   if ! port_is_free "$WEB_PORT"; then
-    pid_alive "$(cat "$RUN_DIR/web.pid" 2>/dev/null || true)" || reuse=0
+    pidfile_pertence_a_copia "$RUN_DIR/web.pid" || reuse=0
   fi
   if ! port_is_free "$POSTGRES_PORT"; then
     docker ps --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Names}}' 2>/dev/null \
@@ -166,9 +158,9 @@ echo "==> carregando a seed (idempotente)"
 
 # --- 6. servicos ----------------------------------------------------------
 echo "==> subindo API, worker e front"
-start_bg api    "$ROOT/api" npm run start
-start_bg worker "$ROOT/api" npm run worker
-start_bg web    "$ROOT/web" npm run dev
+start_bg "$RUN_DIR" "$LOG_DIR" api    "$ROOT/api" npm run start
+start_bg "$RUN_DIR" "$LOG_DIR" worker "$ROOT/api" npm run worker
+start_bg "$RUN_DIR" "$LOG_DIR" web    "$ROOT/web" npm run dev
 
 echo "==> aguardando a API responder em http://localhost:$API_PORT/api/health"
 if ! wait_for_http "$API_PORT" "/api/health" 120; then
@@ -184,7 +176,7 @@ if ! wait_for_http "$WEB_PORT" "/" 120; then
   exit 1
 fi
 
-if ! pid_alive "$(cat "$RUN_DIR/worker.pid" 2>/dev/null || true)"; then
+if ! pidfile_pertence_a_copia "$RUN_DIR/worker.pid"; then
   echo "ERRO: o worker nao subiu. Ultimas linhas do log:" >&2
   tail -n 40 "$LOG_DIR/worker.log" >&2 || true
   exit 1
@@ -210,7 +202,7 @@ cat <<EOF
  Front:    http://localhost:$WEB_PORT
  Banco:    localhost:$POSTGRES_PORT/$DB_NAME  (usuario $DB_USER / senha $DB_PASS)
  Anexos:   $UPLOAD_DIR
- Worker:   ativo (pid $(cat "$RUN_DIR/worker.pid" 2>/dev/null || echo '?'))
+ Worker:   ativo (pid $(pidfile_read "$RUN_DIR/worker.pid" 2>/dev/null || echo '?'))
 ------------------------------------------------------------
  Logs:     $LOG_DIR
  PIDs:     $RUN_DIR
