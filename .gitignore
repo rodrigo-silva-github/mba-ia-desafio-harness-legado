@@ -1,3 +1,16 @@
 node_modules
 .env
+.env.local
 dist
+
+# Estado local de cada copia do projeto (portas, PIDs, logs, anexos).
+.dev/
+
+# Artefatos de execucao local.
+*.log
+*.pid
+
+# Copia avulsa do enunciado, usada durante o desenvolvimento.
+/desafio
+
+.DS_Store

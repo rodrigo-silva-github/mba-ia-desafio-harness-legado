@@ -1,0 +1,96 @@
+# Registro de incidentes
+
+Erros reais que agentes cometeram neste repositório e a mudança de harness que impede a repetição.
+Cada entrada diz o que aconteceu, por que aconteceu, o que mudou e em que commit essa mudança está.
+
+---
+
+## 1. `tsc` acusou erro em `@prisma/client` depois do `npm ci`
+
+**O que aconteceu.** Depois de instalar as dependências da API com `npm ci`, `npx tsc --noEmit`
+falhou com erro de tipo no Prisma Client ("Prisma Client did not initialize yet"). O agente perdeu
+uma rodada inteira procurando o que tinha quebrado no código — não havia nada quebrado.
+
+**Por que aconteceu.** O Prisma gera o Client num script de instalação, e o npm moderno não roda
+install scripts de dependências por padrão. O passo a passo antigo do README também não mandava gerar
+o Client: quem seguia a documentação ao pé da letra ficava com erro de tipo no primeiro comando.
+
+**O que mudou.** O comando de subida instala as dependências e roda `npx prisma generate`
+explicitamente, e só termina quando a API responde em `/api/health`. Não existe mais um caminho de
+subida em que o Client não esteja gerado.
+
+**Commit:** `58386bc` (scripts de subida e derrubada).
+
+---
+
+## 2. O kit de gates se recusou a rodar com o repositório sujo
+
+**O que aconteceu.** `bash kit-gates/verificar.sh . "..."` abortou pedindo `git status` limpo. Havia
+um arquivo não rastreado na raiz, `desafio` — uma cópia avulsa do enunciado que o agente tinha
+deixado ali. Sem isso, o kit recusa rodar: ele precisa poder plantar violações e desfazê-las com
+segurança.
+
+**Por que aconteceu.** O `.gitignore` original cobria só `node_modules`, `.env` e `dist`. Qualquer
+artefato local — `.env` do Vite, logs, PIDs, portas alocadas, a pasta de anexos — aparecia como
+sujeira e derrubava tanto o kit quanto a própria conferência do agente.
+
+**O que mudou.** O `.gitignore` cobre o estado local de cada cópia (`.dev/`, `.env.local`, `*.log`,
+`*.pid`) e os arquivos avulsos de desenvolvimento. A regra prática é: o que o comando de subida
+gera, o Git ignora.
+
+**Commit:** `b76a15e` (base do ambiente por cópia).
+
+---
+
+## 3. O hook de pre-commit bloqueava todo commit durante a refatoração
+
+**O que aconteceu.** Com o hook ativo e o código legado ainda violando G4, G5 e G10, todo commit era
+reprovado — inclusive commits que só mexiam no próprio harness. O agente tinha duas saídas ruins:
+commitar com `--no-verify` sem registrar por quê, ou não commitar.
+
+**Por que aconteceu.** O hook rodava a verificação inteira, no repositório inteiro, a cada commit. Num
+repositório legado, isso transforma o hook num bloqueio geral no primeiro dia.
+
+**O que mudou.** O comando de gates ganhou o modo `--rapido` (só tipos e lint, na ordem de dez
+segundos), que é o que o hook roda; a verificação completa continua sendo `npm run gates`. E o
+`AGENTS.md` diz explicitamente que `--no-verify` é uma saída consciente durante uma migração — não um
+acidente silencioso. Os commits deste harness que passaram por cima do hook o fizeram de propósito e
+estão identificados na descrição do merge request.
+
+**Commit:** `5c6c928` (comando de gates, regras próprias e hook).
+
+---
+
+## 4. `git worktree add ../copia-b <branch>` é recusado
+
+**O que aconteceu.** Ao criar a segunda cópia, o agente rodou `git worktree add ../copia-b
+harness/ambiente` e o Git recusou: "harness/ambiente is already used by worktree at ...". Ele perdeu
+tempo até achar o contorno (`--detach` no mesmo commit), que não é o que o avaliador espera.
+
+**Por que aconteceu.** Uma branch só pode estar checada numa worktree por vez. O comando certo não
+cita branch: o Git cria uma branch nova a partir do `HEAD` atual.
+
+**O que mudou.** O `README.md` e o `AGENTS.md` trazem o comando exato da segunda cópia
+(`git worktree add ../copia-b`), que é o mesmo caminho que a subida por cópia espera. O antigo
+"passo a passo em três terminais" saiu da documentação.
+
+**Commit:** `3c932e8` (o `AGENTS.md` e o `CLAUDE.md`); o `README.md` saiu em `a070e15`.
+
+---
+
+## 5. `declare global { namespace Express }` barrado pelo lint no merge
+
+**O que aconteceu.** Para tipar `req.user` sem `any`, um dos agentes aumentou o tipo global do Express
+com `declare global { namespace Express { interface Request { user: CurrentUser } } }` — o padrão que
+mais se vê por aí. Os testes passavam, o `tsc` passava, e o gate G2 barrou o merge na hora: a regra
+`@typescript-eslint/no-namespace` acusa namespace em `declare global`.
+
+**Por que aconteceu.** O código legado não tinha lint nenhum, então o agente escreveu no padrão que
+conhecia sem ter como saber que aquele harness o rejeita. Foi exatamente para isso que o gate existe.
+
+**O que mudou.** O tipo do Express passou a ser aumentado no próprio módulo
+(`declare module 'express-serve-static-core'`), que é equivalente em runtime e passa no lint — sem
+comentário de supressão e sem desligar a regra. O gate pegou o problema antes do commit, que é o
+comportamento desejado.
+
+**Commit:** `8ed47ad` (zerar as violações restantes depois do merge).

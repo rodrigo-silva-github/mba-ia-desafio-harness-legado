@@ -1,0 +1,4 @@
+export async function baixarAnexo(url: string): Promise<string> {
+  const resposta = await fetch(url)
+  return resposta.text()
+}

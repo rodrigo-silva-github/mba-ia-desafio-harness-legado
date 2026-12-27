@@ -6,8 +6,12 @@ services:
       POSTGRES_PASSWORD: balcao
       POSTGRES_DB: balcao
     ports:
-      - "5432:5432"
+      # Porta parametrizavel: cada copia do projeto sobe o seu Postgres numa
+      # porta livre (definida pelo scripts/up.sh em .dev/ports.env).
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
+      # Volume nomeado por projeto: o docker compose prefixa com o nome do
+      # projeto (-p balcao-<slug>), entao cada copia tem o seu proprio volume.
       - pgdata:/var/lib/postgresql/data
 
 volumes:

@@ -1,99 +1,159 @@
 # Balcão
 
-Central de chamados. Clientes abrem chamados, uma IA faz a triagem (categoria e prioridade) em segundo plano, atendentes assumem, respondem e resolvem, e o admin acompanha as estatísticas.
+Central de chamados. Clientes abrem chamados, uma IA faz a triagem (categoria e prioridade) em
+segundo plano, atendentes assumem, respondem e resolvem, e o admin acompanha as estatísticas.
 
 - `api/`: API em Express + Prisma e o worker de triagem.
 - `web/`: front em React + Vite.
-- `blackbox/`: testes caixa-preta da API.
+- `blackbox/`: testes caixa-preta da API (precisam da API e do worker no ar).
+- `scripts/`, `gates/`: o harness — subir, derrubar e verificar.
 
-## Pré-requisitos
+## Como rodar
 
-- Node.js 22 ou superior
-- Docker com `docker compose`
-
-## Como subir
-
-Siga os passos na ordem. Cada parte roda em um terminal separado.
-
-**1.** Na raiz do projeto, suba o banco (Postgres 16 na porta 5432, banco `balcao`, usuário e senha `balcao`):
+**Pré-requisitos:** Node.js 22 ou superior, Docker com `docker compose` e Git. Nada além disso: as
+ferramentas de desenvolvimento (lint, gates) são instaladas pelo próprio comando de subida.
 
 ```bash
-docker compose up -d
+npm run up      # sobe TUDO a partir de um clone limpo; nenhum outro passo
+npm run down    # derruba tudo que esta cópia iniciou
+npm run gates   # roda todas as verificações (G1 a G13)
 ```
 
-**2.** Instale as dependências da API e crie o `.env`:
+`npm run up` faz, nesta ordem: instala as dependências (raiz, `api/` e `web/`, respeitando os
+lockfiles), gera o Prisma Client, aloca portas livres, escreve os arquivos de ambiente, sobe o
+Postgres, aplica as migrations, carrega a seed e sobe API, worker e front em segundo plano.
+
+Ao terminar, ele informa:
+
+```
+ API:      http://localhost:<porta>     Front:  http://localhost:<porta>
+ Banco:    localhost:<porta>/balcao     (usuario balcao / senha balcao)
+ Anexos:   <copia>/.dev/uploads
+```
+
+Rodar `npm run up` de novo, sem derrubar antes, é seguro: as portas são reaproveitadas, a seed não
+duplica e nenhum processo sobe duas vezes. Tudo que a cópia gera fica em `.dev/` (portas, PIDs,
+logs, anexos), que é ignorado pelo Git — o passo a passo antigo, de seis comandos em três terminais,
+não existe mais.
+
+**Duas cópias ao mesmo tempo.** Cada cópia (worktree) recebe portas, banco, pasta de anexos e worker
+próprios, e o front de cada uma fala com a API da própria cópia:
 
 ```bash
-cd api && npm install && cp .env.example .env
+git worktree add ../copia-b && cd ../copia-b && npm run up
+npm run down      # derruba só esta cópia; a outra continua respondendo
 ```
-
-**3.** Ainda dentro de `api/`, rode as migrations e a seed:
-
-```bash
-npx prisma migrate deploy && npm run seed
-```
-
-**4.** Ainda dentro de `api/`, suba a API (porta 4000):
-
-```bash
-npm run dev
-```
-
-**5.** Em outro terminal, a partir da raiz, suba o worker de triagem:
-
-```bash
-cd api && npm run worker
-```
-
-**6.** Em outro terminal, a partir da raiz, suba o front (porta 5173):
-
-```bash
-cd web && npm install && npm run dev
-```
-
-Abra http://localhost:5173.
 
 ## Contas da seed
 
-| Papel | E-mail | Senha |
-|---|---|---|
-| admin | `admin@balcao.dev` | `Admin@123` |
-| atendente | `agente@balcao.dev` | `Agente@123` |
-| cliente | `cliente@balcao.dev` | `Cliente@123` |
+| Papel     | E-mail             | Senha       |
+|-----------|--------------------|-------------|
+| admin     | admin@balcao.dev   | Admin@123   |
+| atendente | agente@balcao.dev  | Agente@123  |
+| cliente   | cliente@balcao.dev | Cliente@123 |
 
-## IA
+A IA roda em modo fake por padrão (`AI_MODE=fake`): classifica por palavras-chave e não precisa de
+chave nenhuma. Para usar a OpenAI, coloque `AI_MODE=openai` e preencha `OPENAI_API_KEY` no `.env`.
 
-Por padrão a API usa o modo fake (`AI_MODE=fake` no `.env`), que classifica os chamados por palavras-chave e não precisa de chave nenhuma. Para usar a OpenAI, coloque `AI_MODE=openai` e preencha `OPENAI_API_KEY`.
+## Gates
+
+Um comando (`npm run gates`) roda todas as verificações, sem parar na primeira falha, e termina com
+uma linha por violação — o ID da regra e o arquivo (ex.: `G4 api/src/http/routes/stats.ts`). Para
+dependência declarada sem uso, a linha traz também o nome da dependência
+(ex.: `G10 api/package.json left-pad`). Sai com código diferente de zero se qualquer regra falhar.
+
+| ID  | Invariante | Ferramenta |
+|-----|------------|------------|
+| G1  | Zero erro de tipo em `api/` e em `web/` | `tsc --noEmit` |
+| G2  | Lint sem erro e sem warning (variável/import sem uso e `any` explícito) | ESLint com typescript-eslint — qualquer aviso conta como violação |
+| G3  | Testes unitários de `api/src/**/*.test.ts` rodam e passam | Vitest |
+| G4  | Nada em `api/src/http/` importa `@prisma/client` nem `api/src/repositories/` | dependency-cruiser |
+| G5  | `process.env` só em `api/src/config/`; `import.meta.env` só em `web/src/config/` | script próprio |
+| G6  | Nada em `api/src/services/` importa `express`, `multer` ou `api/src/http/` (inclusive só tipo) | dependency-cruiser |
+| G7  | O pacote `openai` só é importado em `api/src/integrations/` | dependency-cruiser |
+| G8  | Nada em `web/` importa arquivos de `api/` (inclusive só tipo) | dependency-cruiser |
+| G9  | Nenhum import circular em `api/src/` nem em `web/src/` | dependency-cruiser |
+| G10 | Nenhum arquivo, export (inclusive de tipo) ou dependência declarada sem uso | knip |
+| G11 | Nenhum endereço fixo (`host:porta`, portas `4000`/`5173`/`5432`) fora da configuração | script próprio |
+| G12 | Domínio puro: `api/src/domain/` e `web/src/domain/` não importam código de fora | script próprio |
+| G13 | O front só chama `fetch(` em `web/src/api/client.ts` | script próprio |
+
+G11 a G13 são as regras próprias deste harness. A motivação de cada uma e o exemplo de violação
+versionado estão em [`gates/REGRAS-PROPRIAS.md`](gates/REGRAS-PROPRIAS.md).
+
+**Aplicar o exemplo de violação das regras próprias.** Cada regra própria traz um exemplo versionado
+em `gates/violacoes-proprias/<regra>/` (arquivos `.modelo`, aplicados só durante o teste):
+
+```bash
+bash gates/verificar-proprias.sh        # todas as regras próprias
+bash gates/verificar-proprias.sh G11    # só uma regra
+```
+
+O script exige `git status` limpo, planta cada violação, roda os gates, confere que a lista final traz
+o ID e o arquivo na mesma linha e desfaz tudo. Termina com código 0 só quando todas são barradas.
+
+**Kit oficial dos gates.** O repositório traz o `kit-gates/`, que planta violações de G1 a G10, uma de
+cada vez, e testa o comando de gates:
+
+```bash
+bash kit-gates/verificar.sh . "npm run gates"
+```
+
+**Hook de pre-commit.** O `npm run up` ativa `core.hooksPath=.githooks`. O hook roda
+`npm run gates:rapido` (tipos e lint) antes de cada commit e bloqueia o commit que falha.
+
+**Nenhuma violação foi escondida:** não há comentário de supressão (`eslint-disable`, `@ts-ignore`,
+`@ts-expect-error`, `@ts-nocheck`) em `api/src/` e `web/src/`, e nenhum arquivo dessas pastas fica
+fora das verificações. As únicas exceções são as que definem a própria regra (`api/src/config/` e
+`web/src/config/`, nas G5 e G11).
 
 ## Testes
 
-**Unitários**, dentro de `api/` (não precisam de banco):
-
 ```bash
-npm test
+cd api && npm test                   # unitários, ao lado do código, sem banco
+cd api && npm run test:integration   # exigem um banco balcao_test migrado
+cd blackbox && npm ci && API_URL=<url-da-api-da-sua-copia> npm test   # caixa-preta
 ```
 
-**Integração**, dentro de `api/`. Eles usam um banco separado, `balcao_test`, que precisa ser criado e migrado na mão antes da primeira vez. Com o banco do passo 1 no ar, a partir da raiz:
+A suíte caixa-preta é o contrato da API: rotas, corpos, status e códigos de erro não mudam.
 
-```bash
-docker compose exec db psql -U balcao -c "CREATE DATABASE balcao_test"
-cd api
-DATABASE_URL=postgresql://balcao:balcao@localhost:5432/balcao_test npx prisma migrate deploy
-npm run test:integration
-```
+## Decisões
 
-**Caixa-preta**, com a API e o worker no ar (passos 4 e 5), a partir da raiz:
+**Como as cópias foram isoladas.** Tudo que tinha endereço fixo virou configuração: porta da API,
+porta do Vite, origem do CORS, `DATABASE_URL`, porta do Postgres e pasta de anexos. Cada cópia se
+identifica por um slug derivado do caminho da worktree e guarda o estado em `.dev/` (portas alocadas,
+PIDs, logs, anexos). O Postgres sobe no projeto Docker da própria cópia
+(`docker compose -p balcao-<slug>`), o que dá um banco por cópia sem disputar porta no host. O
+`npm run down` mata os PIDs daquela cópia e derruba só o projeto Docker dela. O worker continua um
+processo separado da API, um por cópia.
 
-```bash
-cd blackbox && npm install && npm test
-```
+**Como as violações que já existiam foram corrigidas.** Sem mudar comportamento nenhum:
+a G4 saiu com uma raiz de composição (`api/src/app/container.ts`) que monta repositórios e serviços
+fora de `http/`, com as rotas virando factories; a G6 saiu movendo `HttpError` para
+`api/src/domain/errors.ts` e tirando o tipo `Request` do serviço de anexos; a G7 saiu levando o bloco
+da OpenAI para `api/src/integrations/` (reaproveitando o `suggestReply`, que estava morto); a G5 saiu
+com a configuração central (`api/src/config/env.ts` e `web/src/config/env.ts`); a G8 saiu com tipos
+próprios em `web/src/domain/ticket.ts`; a G9 saiu quebrando o ciclo
+`ticket-service ↔ notification-service`; a G10 saiu removendo `api/src/utils/legacy-sla.ts`, exports
+sem uso e as dependências `lodash` e `axios`; a G2 saiu com ESLint configurado e todos os `any`
+explícitos tipados. A suíte caixa-preta **do repositório base** passa contra as duas cópias
+(8 arquivos, 51 testes), sem nenhuma chave de IA.
+
+**O que mudou na documentação para agentes.** O `CLAUDE.md` anterior mentia — mandava rodar
+`npm run migrate` (script que não existia) e apontava para `api/src/controllers/` e `api/tests/`, que
+nunca existiram. Ele saiu de cena e agora só aponta para o [`AGENTS.md`](AGENTS.md), que é índice:
+subir, derrubar, gates, contas da seed, regras de camada e onde está o detalhe. Este README é para
+humanos; o `AGENTS.md` é o que o agente lê ao abrir a sessão.
+
+## Registro de incidentes
+
+O que já deu errado com agentes neste repositório e o que o harness aprendeu com isso:
+[`docs/incidentes.md`](docs/incidentes.md).
 
 ## Problemas comuns
 
-- **Porta 4000 ocupada**: tem outra API rodando. Descubra o processo com `lsof -i :4000` e mate com `kill -9 <pid>`.
-- **Porta 5173 ocupada**: o Vite não troca de porta sozinho. Mate o processo que está nela, do mesmo jeito.
-- **Porta 5432 ocupada**: provavelmente tem um Postgres instalado na máquina. Pare ele (`sudo service postgresql stop`) antes do passo 1.
-- **A seed falha com "Unique constraint failed"**: a seed já rodou nesse banco. Para começar do zero, rode `docker compose down -v` e volte ao passo 1.
-- **Chamado fica "Em triagem" para sempre**: o worker não está rodando. Veja o passo 5.
-- **Erro de CORS no navegador**: abra o front em `http://localhost:5173`, e não em `127.0.0.1`.
-- **Os anexos sumiram**: eles ficam em `/tmp/balcao/uploads`, que é apagado quando a máquina reinicia.
+- **Porta ocupada**: cada cópia aloca portas livres sozinha. Se uma porta persistida ficou ocupada por
+  outro processo, rode `npm run down` e `npm run up`.
+- **"Prisma Client did not initialize yet"**: rode `cd api && npx prisma generate` (o `npm run up` já faz).
+- **Chamado parado em "Em triagem"**: o worker caiu. Veja `.dev/logs/worker.log` e rode `npm run up` de novo.
+- **Quero começar do zero**: `npm run down` e apague a pasta `.dev/` desta cópia.
