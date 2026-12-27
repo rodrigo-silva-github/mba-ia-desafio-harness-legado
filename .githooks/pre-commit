@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Hook de pre-commit do Balcão.
+#
+# Roda os gates rápidos (tipos G1 e lint G2) e BLOQUEIA o commit quando falham.
+# Não precisa instalar nada no .git: o comando de subida (scripts/up.sh) roda
+# `git config core.hooksPath .githooks`, então este arquivo é o hook ativo.
+set -u
+
+RAIZ=$(git rev-parse --show-toplevel 2>/dev/null) || {
+  echo "pre-commit: não foi possível achar a raiz do repositório." >&2
+  exit 1
+}
+cd "$RAIZ" || exit 1
+
+echo "pre-commit: rodando gates rápidos (tipos e lint)..."
+if ! bash scripts/gates.sh --rapido; then
+  echo >&2
+  echo "============================================================" >&2
+  echo "pre-commit BLOQUEADO: os gates rápidos falharam." >&2
+  echo "Corrija as violações listadas acima (tipos e lint) e tente de novo." >&2
+  echo "Para ver todas as verificações: bash scripts/gates.sh" >&2
+  echo "============================================================" >&2
+  exit 1
+fi
+
+echo "pre-commit: gates rápidos ok."
+exit 0

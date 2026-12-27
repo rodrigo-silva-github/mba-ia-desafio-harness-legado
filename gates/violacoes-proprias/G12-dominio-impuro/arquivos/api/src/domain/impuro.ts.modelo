@@ -1,0 +1,5 @@
+import { env } from '../config/env'
+
+export function portaDaApi(): number {
+  return env.PORT
+}
