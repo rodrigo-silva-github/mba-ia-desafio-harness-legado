@@ -50,12 +50,13 @@ module.exports = {
     },
   ],
   options: {
-    // `doNotFollow` para não descer dentro de node_modules: só interessa a aresta
-    // direta (ex.: services -> express). NÃO usar `exclude`: o exclude apaga também
-    // os módulos de node_modules e, com eles, as arestas — e aí G6/G7 passariam
-    // em branco. A varredura já fica restrita às pastas da regra (api/src, web/src),
-    // então kit-gates/, gates/ e dist nunca entram.
-    doNotFollow: { path: 'node_modules' },
+    // `doNotFollow` para não descer dentro de node_modules/dist/coverage: só interessa
+    // a aresta direta (ex.: services -> express). NÃO usar `exclude`: o exclude apaga
+    // também os módulos de node_modules e, com eles, as arestas — e aí G6/G7 passariam
+    // em branco. A varredura cobre a RAIZ de cada projeto (`api/` e `web/`), para que
+    // nada fora de `src/` escape; kit-gates/ e gates/ nunca entram, e node_modules/
+    // dist/coverage não são percorridos.
+    doNotFollow: { path: 'node_modules|/dist/|/coverage/|\\.dev/' },
     tsPreCompilationDeps: true,
     combinedDependencies: false,
     enhancedResolveOptions: {
