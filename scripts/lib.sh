@@ -54,7 +54,7 @@ port_is_free() {
 }
 
 # Reserva uma porta livre que nao esteja na lista de excluidas (separadas por
-# espaco). Uso: pick_free_port "5173 5432"
+# espaco). Uso: pick_free_port "<portas a evitar>"
 pick_free_port() {
   local exclude="${1:-}" p
   while :; do

@@ -1,7 +1,7 @@
 import { apiFetch } from './client'
 import type { Role } from '../domain/ticket'
 
-export type User = {
+type User = {
   id: string
   name: string
   email: string

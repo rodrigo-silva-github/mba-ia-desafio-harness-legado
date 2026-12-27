@@ -3,11 +3,12 @@ import jwt from 'jsonwebtoken'
 import { env } from '../../config/env'
 import { CurrentUser, Role } from '../../domain/ticket'
 
-declare global {
-  namespace Express {
-    interface Request {
-      user: CurrentUser
-    }
+// `req.user` e preenchido pelo middleware de autenticacao. Aumentamos o proprio
+// tipo do Express em vez de declarar um namespace global (o padrao de namespace
+// em `declare global` e barrado pelo lint dos gates).
+declare module 'express-serve-static-core' {
+  interface Request {
+    user: CurrentUser
   }
 }
 

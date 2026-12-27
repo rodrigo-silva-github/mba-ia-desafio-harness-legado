@@ -21,5 +21,3 @@ const schema = z.object({
 })
 
 export const env = schema.parse(process.env)
-
-export type Env = z.infer<typeof schema>

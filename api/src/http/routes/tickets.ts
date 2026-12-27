@@ -1,7 +1,6 @@
 import { Router } from 'express'
 import multer from 'multer'
 import { asyncHandler } from '../errors'
-import { HttpError } from '../../domain/errors'
 import { Ticket, TicketReply } from '../../domain/ticket'
 import { requireAuth } from '../middlewares/auth'
 import { AttachmentService } from '../../services/attachment-service'

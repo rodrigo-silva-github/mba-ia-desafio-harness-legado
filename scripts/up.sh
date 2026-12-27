@@ -102,7 +102,11 @@ write_env "$PORTS_FILE" \
 echo "    api=$API_PORT  web=$WEB_PORT  postgres=$POSTGRES_PORT"
 
 # --- 2. dependencias ------------------------------------------------------
+# A raiz tem as ferramentas dos gates (eslint, knip, dependency-cruiser): e o
+# que o hook de pre-commit usa. Sem isso, um clone limpo nao consegue rodar
+# `npm run gates` nem commitar.
 echo "==> instalando dependencias"
+install_deps "$ROOT"
 install_deps "$ROOT/api"
 install_deps "$ROOT/web"
 
