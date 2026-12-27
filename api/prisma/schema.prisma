@@ -55,6 +55,7 @@ enum TriageStatus {
 
 model Ticket {
   id           String          @id @default(uuid())
+  seq          BigInt          @default(autoincrement())
   title        String
   description  String
   status       TicketStatus    @default(open)

@@ -73,4 +73,38 @@ describe('PrismaTicketRepository', () => {
     const found = await attachmentRepository.findById(attachment.id)
     expect(found?.originalName).toBe('print.png')
   })
+
+  it('empate de createdAt lista na ordem de inserção (mais novo primeiro) de forma determinística', async () => {
+    // createdAt é timestamp(3): dois chamados podem cair no mesmo milissegundo.
+    // Sem critério secundário a ordem fica indefinida; o seq monotônico do
+    // repositório garante "mais novo primeiro" mesmo no empate.
+    for (let i = 0; i < 20; i++) {
+      const owner = await userRepository.create({ name: `Empate ${i}`, email: `empate-${i}@teste.dev`, passwordHash: 'x' })
+      const first = await ticketRepository.create({ title: `Empate A ${i}`, description: 'Descrição de teste', customerId: owner.id })
+      const second = await ticketRepository.create({ title: `Empate B ${i}`, description: 'Descrição de teste', customerId: owner.id })
+      await prisma.ticket.updateMany({
+        where: { id: { in: [first.id, second.id] } },
+        data: { createdAt: first.createdAt },
+      })
+
+      const { items, total } = await ticketRepository.list({ customerId: owner.id }, 1, 20)
+      expect(total).toBe(2)
+      expect(items[0].createdAt.getTime()).toBe(items[1].createdAt.getTime())
+      expect(items.map((t) => t.id)).toEqual([second.id, first.id])
+    }
+  })
+
+  it('não vaza a coluna interna seq no create, no detalhe e na listagem', async () => {
+    const created = await ticketRepository.create({ title: 'Sem seq', description: 'Descrição de teste', customerId })
+    expect(created).not.toHaveProperty('seq')
+
+    const found = await ticketRepository.findById(created.id)
+    expect(found).not.toHaveProperty('seq')
+
+    const detail = await ticketRepository.findByIdWithDetails(created.id)
+    expect(detail).not.toHaveProperty('seq')
+
+    const { items } = await ticketRepository.list({ customerId }, 1, 20)
+    for (const item of items) expect(item).not.toHaveProperty('seq')
+  })
 })
