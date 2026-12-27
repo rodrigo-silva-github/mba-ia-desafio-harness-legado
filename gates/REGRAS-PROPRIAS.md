@@ -49,7 +49,9 @@ repositório, HTTP ou Prisma junto.
 `regraG12`).
 
 **Exemplo de violação.** `gates/violacoes-proprias/G12-dominio-impuro/` planta
-`api/src/domain/impuro.ts` importando `../config/env`.
+`api/src/domain/impuro.ts` importando `../config/env`. A regra varre todas as
+extensões de código; `gates/verificar-escopo.sh` cobre o mesmo desvio em `.tsx`
+(`api/src/domain/auditoria-g12.tsx`).
 
 ```bash
 bash gates/verificar-proprias.sh G12
@@ -70,19 +72,50 @@ num só ponto.
 `regraG13`).
 
 **Exemplo de violação.** `gates/violacoes-proprias/G13-fetch-fora-do-client/`
-planta `web/src/api/extra.ts` chamando `fetch(` fora do cliente.
+planta `web/src/api/extra.ts` chamando `fetch(` fora do cliente. A regra varre
+todas as extensões de código; `gates/verificar-escopo.sh` cobre o mesmo desvio em
+`.js` (`web/src/auditoria-g13.js`).
 
 ```bash
 bash gates/verificar-proprias.sh G13
 ```
 
+## Escopo e extensões das verificações
+
+Cada regra varre **todas** as extensões de código (`.ts`, `.tsx`, `.js`, `.jsx`,
+`.mjs`, `.cjs`) nas pastas que descreve — trocar a extensão do arquivo não é um
+jeito de escapar da verificação. Em especial:
+
+- **G5** usa a árvore sintática do TypeScript (`typescript` de `api/node_modules`
+  e `web/node_modules`), não regex: pega, na API, `process.env`, `process['env']`,
+  `process?.['env']`, `process.env?.X`, `(process as any).env`,
+  `const { env } = process` e `globalThis.process.env`; no front, `import.meta.env`,
+  `import.meta['env']` e as combinações de optional chaining. Sem o pacote
+  `typescript`, a G5 emite AVISO (o comando falha alto, nunca em silêncio).
+- **G8/G4/G6/G7/G9** (dependency-cruiser) varrem a raiz de `api/` e `web/`, não só
+  `src/`: qualquer arquivo de `web/` que importe `api/` é barrado.
+- **G10** (knip) cobre `api/src` e `web/src` inteiros, em todas as extensões.
+- **G12** varre `api/src/domain/` e `web/src/domain/` em todas as extensões.
+- **G13** varre `web/src/` em todas as extensões.
+
+O `gates/verificar-escopo.sh` planta um exemplo versionado de cada um desses
+escapes (arquivos `.modelo` em `gates/violacoes-escopo/`) e confere que os gates
+barram.
+
+```bash
+bash gates/verificar-escopo.sh        # todos os escopos
+bash gates/verificar-escopo.sh G5     # só uma regra
+```
+
 ## Como rodar todos os exemplos
 
 ```bash
-bash gates/verificar-proprias.sh        # todas as regras próprias
+bash gates/verificar-proprias.sh        # motivações das regras próprias (G11–G13)
 bash gates/verificar-proprias.sh G11    # só uma regra
+bash gates/verificar-escopo.sh          # escopo/extensões (G5, G8, G12, G13)
+bash gates/verificar-escopo.sh G5       # só uma regra
 ```
 
-O script exige `git status` limpo (como o `kit-gates/`), planta cada exemplo,
-roda os gates e desfaz. Termina com código 0 só quando todas as violações
-plantadas são barradas.
+Os dois scripts exigem `git status` limpo (como o `kit-gates/`), plantam cada
+exemplo, rodam os gates e desfazem, deixando o repositório limpo. Terminam com
+código 0 só quando todas as violações plantadas são barradas.

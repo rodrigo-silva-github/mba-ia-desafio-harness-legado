@@ -7,6 +7,14 @@ import path from 'node:path'
 const DIRETORIOS_IGNORADOS = new Set(['node_modules', '.git', 'dist', 'coverage', '.dev'])
 
 /**
+ * Todas as extensões de código-fonte. As regras que falam de "todo o código de
+ * uma pasta" (G5, G10, G12, G13) usam esta lista para não deixar nenhum arquivo
+ * de `api/src` ou `web/src` fora da verificação — só trocar de extensão não pode
+ * ser um jeito de esconder uma violação.
+ */
+export const EXTS_CODIGO = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']
+
+/**
  * Varre uma pasta e devolve os caminhos absolutos dos arquivos com as extensões dadas.
  * Nunca desce em node_modules, .git, dist, coverage nem .dev.
  */

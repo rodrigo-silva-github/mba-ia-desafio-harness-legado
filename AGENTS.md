@@ -40,20 +40,20 @@ git worktree add ../copia-b && cd ../copia-b && npm run up
 - Sem import circular (G9) e sem endereço fixo fora da configuração (G11).
 - Sem arquivo, export ou dependência sem uso (G10); lint sem warning e sem `any` explícito (G2).
 
-Ferramenta de cada regra, o kit oficial dos gates e como testar as regras próprias:
+Ferramenta de cada regra, o kit oficial dos gates e como testar as violações plantadas:
 `README.md`, seção **Gates**.
 
 ## Antes de abrir um PR
 
 - O hook de pre-commit roda `npm run gates:rapido` e bloqueia o commit que falha.
-- Não esconda violação: comentário de supressão (`eslint-disable`, `@ts-ignore`,
-  `@ts-expect-error`, `@ts-nocheck`) e arquivo de `api/src` ou `web/src` fora da verificação
-  fazem os gates falharem por si.
+- `--no-verify` é saída consciente para commit de harness durante uma migração, nunca um acidente
+  silencioso: registre o motivo na descrição do PR.
+- Não esconda violação: comentário de supressão (`eslint-disable`, `@ts-ignore`, `@ts-expect-error`,
+  `@ts-nocheck`) e arquivo de `api/src` ou `web/src` fora da verificação fazem os gates falharem por si.
 - Não mova nem renomeie as pastas fixas: `api/src/{config,domain,http,services,repositories,integrations}`,
   `api/src/main.ts`, `api/src/jobs/triage-worker.ts`, `web/src`, `web/src/main.tsx` e `api/src/**/*.test.ts`.
 - O worker é um processo separado da API e a IA roda em modo fake por padrão, sem chave.
-- A API HTTP é contrato travado: rotas, corpos, status e códigos de erro não mudam — a suíte em
-  `blackbox/` é o cinto de segurança.
+- A API HTTP é contrato travado: rotas, corpos, status e códigos de erro não mudam — a suíte em `blackbox/` é o cinto de segurança.
 
 ## Registro de incidentes
 

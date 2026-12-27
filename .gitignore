@@ -13,4 +13,7 @@ dist
 # Copia avulsa do enunciado, usada durante o desenvolvimento.
 /desafio
 
+# Parecer de revisor sobre a entrega: fica fora do versionamento de proposito.
+/RELATORIO-AUDITORIA.md
+
 .DS_Store

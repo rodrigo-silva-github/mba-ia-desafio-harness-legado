@@ -51,7 +51,9 @@ class PrismaTicketRepository implements TicketRepository {
     const [items, total] = await Promise.all([
       prisma.ticket.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        // Desempate determinístico: createdAt pode empatar na precisão de ms
+        // (DateTime -> timestamp(3)), então o seq monotônico garante a ordem.
+        orderBy: [{ createdAt: 'desc' }, { seq: 'desc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),

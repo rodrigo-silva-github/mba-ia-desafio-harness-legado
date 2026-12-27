@@ -67,10 +67,97 @@ pick_free_port() {
   done
 }
 
-# --- processos ------------------------------------------------------------
+# --- identidade de processo ----------------------------------------------
+#
+# Um PID sozinho nao identifica um processo: se o processo original morre, o
+# sistema pode reutilizar o PID para outro processo (inclusive de outra copia do
+# Balcao). Por isso o pidfile guarda, alem do PID, a data/hora de inicio do
+# processo (`ps -o lstart=`) — a "impressao digital" de inicio. Se o PID for
+# reutilizado, o inicio muda e o pidfile deixa de casa com o processo.
 
 pid_alive() {
   [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null
+}
+
+# Imprime a data/hora de inicio do processo, normalizada (espacos colapsados e
+# sem quebra de linha). Portavel em Linux e macOS; NAO usa /proc. Imprime vazio e
+# retorna 1 se o PID nao existir ou ja tiver morrido.
+pid_start_time() {
+  local pid="${1:-}" bruto norm
+  [ -n "$pid" ] || return 1
+  bruto="$(ps -o lstart= -p "$pid" 2>/dev/null || true)"
+  [ -n "$bruto" ] || return 1
+  norm="$(printf '%s' "$bruto" | tr -s '[:space:]' ' ')"
+  # Apara espacos das bordas sem word splitting.
+  norm="${norm#"${norm%%[![:space:]]*}"}"
+  norm="${norm%"${norm##*[![:space:]]}"}"
+  [ -n "$norm" ] || return 1
+  printf '%s' "$norm"
+}
+
+# Grava o pidfile com duas linhas: o PID e, na linha seguinte, a impressao
+# digital de inicio do processo. Uso: pidfile_write <arquivo> <pid>
+pidfile_write() {
+  local file="${1:-}" pid="${2:-}" inicio
+  [ -n "$file" ] && [ -n "$pid" ] || return 1
+  inicio="$(pid_start_time "$pid" || true)"
+  mkdir -p "$(dirname "$file")"
+  printf '%s\n%s\n' "$pid" "$inicio" > "$file"
+}
+
+# Imprime o PID gravado no pidfile (primeira linha). Vazio/1 se nao houver.
+pidfile_read() {
+  local file="${1:-}" pid=""
+  [ -n "$file" ] && [ -f "$file" ] || return 1
+  IFS= read -r pid < "$file" || true
+  [ -n "$pid" ] || return 1
+  printf '%s' "$pid"
+}
+
+# Imprime a impressao digital de inicio gravada no pidfile (segunda linha).
+pidfile_start_time() {
+  local file="${1:-}" inicio=""
+  [ -n "$file" ] && [ -f "$file" ] || return 1
+  { IFS= read -r _ || true; IFS= read -r inicio || true; } < "$file"
+  [ -n "$inicio" ] || return 1
+  printf '%s' "$inicio"
+}
+
+# 0 somente se o pidfile aponta para um processo VIVO cuja identidade de inicio
+# bate com a gravada — ou seja, e um processo desta copia e nao um PID
+# reutilizado por outro processo. Compara com [ "$a" = "$b" ] (sem word
+# splitting, porque o inicio tem espacos). Uso: pidfile_pertence_a_copia <arquivo>
+pidfile_pertence_a_copia() {
+  local file="${1:-}" pid gravado atual
+  pid="$(pidfile_read "$file" || true)"
+  [ -n "$pid" ] || return 1
+  pid_alive "$pid" || return 1
+  gravado="$(pidfile_start_time "$file" || true)"
+  [ -n "$gravado" ] || return 1
+  atual="$(pid_start_time "$pid" || true)"
+  [ "$gravado" = "$atual" ]
+}
+
+# Sobe um processo em background com nohup, gravando o pidfile (PID + inicio) e o
+# log. Idempotente por IDENTIDADE: se o pidfile descrever um processo vivo desta
+# copia, nao sobe de novo; se for um pidfile obsoleto/estrangeiro (PID
+# reutilizado), avisa e substitui. Uso:
+#   start_bg <run_dir> <log_dir> <nome> <workdir> <cmd...>
+start_bg() {
+  local run_dir="${1:-}" log_dir="${2:-}" name="${3:-}" workdir="${4:-}"; shift 4
+  local pidfile="$run_dir/$name.pid" logfile="$log_dir/$name.log" pid
+  if pidfile_pertence_a_copia "$pidfile"; then
+    echo "    $name: ja no ar (pid $(pidfile_read "$pidfile"))"
+    return 0
+  fi
+  if [ -f "$pidfile" ]; then
+    echo "    $name: pidfile obsoleto/estrangeiro (pid $(pidfile_read "$pidfile" || echo '?')), substituindo"
+  fi
+  mkdir -p "$run_dir" "$log_dir"
+  ( cd "$workdir" || exit 1; nohup "$@" >"$logfile" 2>&1 & echo $! >"$pidfile" )
+  pid="$(cat "$pidfile")"
+  pidfile_write "$pidfile" "$pid"
+  echo "    $name: iniciado (pid $pid)"
 }
 
 # Mata um PID com verificacao: confere que existe, pede TERM, espera ate 5s e
