@@ -2,7 +2,7 @@
 // Ver gates/REGRAS-PROPRIAS.md para a motivação de cada uma.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { varrerArquivos } from './util.mjs'
+import { EXTS_CODIGO, varrerArquivos } from './util.mjs'
 
 const PORTA_LITERAIS = [4000, 5173, 5432]
 const REGEX_ENDERECO = /(?:https?:\/\/)?\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\s*:\s*\d{2,5}\b/
@@ -77,7 +77,7 @@ export function regraG12(root) {
   const dominioApi = path.join(root, 'api/src/domain')
   const dominioWeb = path.join(root, 'web/src/domain')
 
-  for (const abs of varrerArquivos(dominioApi, ['.ts'])) {
+  for (const abs of varrerArquivos(dominioApi, EXTS_CODIGO)) {
     const conteudo = ler(abs)
     for (const spec of especificadores(conteudo)) {
       let impuro = false
@@ -94,7 +94,7 @@ export function regraG12(root) {
     }
   }
 
-  for (const abs of varrerArquivos(dominioWeb, ['.ts', '.tsx'])) {
+  for (const abs of varrerArquivos(dominioWeb, EXTS_CODIGO)) {
     const conteudo = ler(abs)
     for (const spec of especificadores(conteudo)) {
       let impuro = false
@@ -120,7 +120,7 @@ export function regraG13(root) {
   const permitido = 'web/src/api/client.ts'
   // Casa `fetch(` e `window.fetch(`, mas não `apiFetch(`/`prefetch(` (caractere de palavra colado).
   const regexFetch = /(^|[^\w$])fetch\s*\(/
-  for (const abs of varrerArquivos(path.join(root, 'web/src'), ['.ts', '.tsx'])) {
+  for (const abs of varrerArquivos(path.join(root, 'web/src'), EXTS_CODIGO)) {
     const r = rel(root, abs)
     if (r === permitido) continue
     if (regexFetch.test(ler(abs))) violacoes.push({ arquivo: r })

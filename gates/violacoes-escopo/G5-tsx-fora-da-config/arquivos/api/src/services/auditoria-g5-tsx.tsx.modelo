@@ -1,0 +1,2 @@
+// Auditoria de escopo (G5): arquivo .tsx lendo env fora da config.
+export const leakedEnv = process.env.OUTSIDE_CONFIG

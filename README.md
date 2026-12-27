@@ -68,7 +68,7 @@ dependência declarada sem uso, a linha traz também o nome da dependência
 | G2  | Lint sem erro e sem warning (variável/import sem uso e `any` explícito) | ESLint com typescript-eslint — qualquer aviso conta como violação |
 | G3  | Testes unitários de `api/src/**/*.test.ts` rodam e passam | Vitest |
 | G4  | Nada em `api/src/http/` importa `@prisma/client` nem `api/src/repositories/` | dependency-cruiser |
-| G5  | `process.env` só em `api/src/config/`; `import.meta.env` só em `web/src/config/` | script próprio |
+| G5  | `process.env` só em `api/src/config/`; `import.meta.env` só em `web/src/config/` | script próprio (AST do TypeScript) |
 | G6  | Nada em `api/src/services/` importa `express`, `multer` ou `api/src/http/` (inclusive só tipo) | dependency-cruiser |
 | G7  | O pacote `openai` só é importado em `api/src/integrations/` | dependency-cruiser |
 | G8  | Nada em `web/` importa arquivos de `api/` (inclusive só tipo) | dependency-cruiser |
@@ -91,6 +91,19 @@ bash gates/verificar-proprias.sh G11    # só uma regra
 
 O script exige `git status` limpo, planta cada violação, roda os gates, confere que a lista final traz
 o ID e o arquivo na mesma linha e desfaz tudo. Termina com código 0 só quando todas são barradas.
+
+**Escopo e extensões.** Toda regra varre **todas** as extensões de código (`.ts`, `.tsx`, `.js`,
+`.jsx`, `.mjs`, `.cjs`) nas pastas que descreve, e nenhuma pasta fixa fica fora: trocar a extensão ou
+sair de `src/` não escapa da verificação. A G5 usa a árvore sintática do TypeScript (pega
+`process?.['env']`, `(process as any).env`, `const { env } = process`, `globalThis.process.env`,
+`import.meta['env']` e afins); G4/G6/G7/G8/G9 varrem a raiz de `api/` e `web/`; a G10 cobre
+`api/src` e `web/src` inteiros. O `gates/verificar-escopo.sh` prova cada um desses escopos, no mesmo
+formato do `kit-gates/`:
+
+```bash
+bash gates/verificar-escopo.sh        # todos os escopos
+bash gates/verificar-escopo.sh G5     # só uma regra
+```
 
 **Kit oficial dos gates.** O repositório traz o `kit-gates/`, que planta violações de G1 a G10, uma de
 cada vez, e testa o comando de gates:

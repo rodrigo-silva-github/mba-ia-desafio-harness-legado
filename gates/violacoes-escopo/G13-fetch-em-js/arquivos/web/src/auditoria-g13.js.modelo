@@ -1,0 +1,4 @@
+// Auditoria de escopo (G13): fetch() em arquivo .js fora de web/src/api/client.ts.
+export function buscar() {
+  return fetch('/x')
+}

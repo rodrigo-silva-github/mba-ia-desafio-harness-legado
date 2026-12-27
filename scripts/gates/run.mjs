@@ -12,11 +12,12 @@
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { varrerArquivos } from '../../gates/rules/util.mjs'
+import { EXTS_CODIGO, varrerArquivos } from '../../gates/rules/util.mjs'
 import { regraG11, regraG12, regraG13 } from '../../gates/rules/regras-proprias.mjs'
 import { ENV_FERRAMENTAS } from '../../gates/rules/ambiente.mjs'
 
@@ -123,7 +124,7 @@ function gateG2() {
 
   // nenhum comentário de supressão pode esconder uma violação em api/src ou web/src
   for (const raiz of ['api/src', 'web/src']) {
-    for (const abs of varrerArquivos(path.join(ROOT, raiz), ['.ts', '.tsx'])) {
+    for (const abs of varrerArquivos(path.join(ROOT, raiz), EXTS_CODIGO)) {
       const conteudo = readFileSync(abs, 'utf8')
       if (PADROES_SUPRESSAO.some((p) => conteudo.includes(p))) add('G2', rel(abs))
     }
@@ -171,10 +172,13 @@ function gateDepCruiser() {
   }
   for (const projeto of ['api', 'web']) {
     const dir = path.join(ROOT, projeto)
+    // Varre a RAIZ do projeto (não só `src/`): as regras falam de `web/` e de
+    // `api/...`, então nada fora de `src/` pode escapar. `doNotFollow` da config
+    // mantém node_modules/dist fora do grafo.
     const r = exec(
       dc,
       [
-        path.join(dir, 'src'),
+        dir,
         '--config',
         path.join(ROOT, '.dependency-cruiser.cjs'),
         '--ts-config',
@@ -218,33 +222,156 @@ function gateG4_G9() {
 }
 
 // ---------------------------------------------------------------------------
-// G5 — variáveis de ambiente só na config (script próprio)
+// G5 — variáveis de ambiente só na config (análise sintática com a API do
+// compilador TypeScript; regex não dá conta de `process?.['env']`,
+// `(process as any).env`, `const { env } = process` e afins).
 // ---------------------------------------------------------------------------
-const REGEX_ENV_API = new RegExp(
-  [
-    String.raw`process\s*\.\s*env`, // process.env
-    String.raw`process\s*\[\s*['"]env['"]\s*\]`, // process['env']
-    String.raw`process\s*\?\.\s*env`, // process?.env
-    String.raw`\{\s*[^}]*\benv\b[^}]*\}\s*=\s*process\b`, // const { env } = process
-  ].join('|'),
-)
-const REGEX_ENV_WEB = new RegExp(
-  [String.raw`import\s*\.\s*meta\s*\.\s*env`, String.raw`import\s*\.\s*meta\s*\[\s*['"]env['"]\s*\]`].join('|'),
-)
+
+/** Carrega o pacote `typescript` a partir do node_modules do projeto. */
+function carregarTypeScript(dirProjeto) {
+  try {
+    const req = createRequire(path.join(dirProjeto, 'package.json'))
+    const ts = req('typescript')
+    return ts && typeof ts.createSourceFile === 'function' ? ts : null
+  } catch {
+    return null
+  }
+}
+
+function scriptKindTs(ts, ext) {
+  switch (ext) {
+    case '.tsx':
+      return ts.ScriptKind.TSX
+    case '.jsx':
+      return ts.ScriptKind.JSX
+    case '.js':
+    case '.mjs':
+    case '.cjs':
+      return ts.ScriptKind.JS
+    default:
+      return ts.ScriptKind.TS
+  }
+}
+
+/** Desembrulha parênteses, `as`, asserções de tipo e `!` até o núcleo. */
+function nucleo(ts, node) {
+  let n = node
+  while (
+    n &&
+    (ts.isParenthesizedExpression(n) ||
+      ts.isAsExpression(n) ||
+      ts.isTypeAssertionExpression(n) ||
+      ts.isNonNullExpression(n) ||
+      (typeof ts.isSatisfiesExpression === 'function' && ts.isSatisfiesExpression(n)))
+  ) {
+    n = n.expression
+  }
+  return n
+}
+
+function ehIdentificador(ts, node, texto) {
+  const n = nucleo(ts, node)
+  return !!n && ts.isIdentifier(n) && n.text === texto
+}
+
+/** Texto de um literal string, dobrando concatenações (`'en'+'v'` -> `env`). */
+function textoLiteral(ts, node) {
+  const n = nucleo(ts, node)
+  if (!n) return null
+  if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) return n.text
+  if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const a = textoLiteral(ts, n.left)
+    const b = textoLiteral(ts, n.right)
+    return a != null && b != null ? a + b : null
+  }
+  return null
+}
+
+/** O nó é o objeto global `process` (inclusive via `globalThis.process`)? */
+function ehProcess(ts, node) {
+  const n = nucleo(ts, node)
+  if (!n) return false
+  if (ts.isIdentifier(n)) return n.text === 'process'
+  if (ts.isPropertyAccessExpression(n) && n.name.text === 'process') return ehIdentificador(ts, n.expression, 'globalThis')
+  if (ts.isElementAccessExpression(n) && textoLiteral(ts, n.argumentExpression) === 'process') {
+    return ehIdentificador(ts, n.expression, 'globalThis')
+  }
+  return false
+}
+
+/** O nó é `import.meta`? */
+function ehImportMeta(ts, node) {
+  const n = nucleo(ts, node)
+  return !!n && ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword && n.name.text === 'meta'
+}
+
+/** Acessa `.env` / `['env']` (com ou sem optional chaining) no alvo dado? */
+function acessaEnv(ts, node, ehAlvo) {
+  if (ts.isPropertyAccessExpression(node) && node.name.text === 'env' && ehAlvo(ts, node.expression)) return true
+  if (ts.isElementAccessExpression(node) && ehAlvo(ts, node.expression) && textoLiteral(ts, node.argumentExpression) === 'env') {
+    return true
+  }
+  return false
+}
+
+/** `const { env } = process` / `const { env } = import.meta`? */
+function desestruturaEnv(ts, node, ehAlvo) {
+  if (!ts.isVariableDeclaration(node) || !ts.isObjectBindingPattern(node.name)) return false
+  if (!node.initializer || !ehAlvo(ts, node.initializer)) return false
+  return node.name.elements.some((el) => {
+    if (!ts.isBindingElement(el)) return false
+    const chave = el.propertyName || el.name
+    return ts.isIdentifier(chave) && chave.text === 'env'
+  })
+}
+
+/** Percorre a árvore e diz se o arquivo acessa o env do alvo (`process`/`import.meta`). */
+function usaEnvDe(ts, sourceFile, ehAlvo) {
+  let achou = false
+  const visitar = (node) => {
+    if (achou) return
+    if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && acessaEnv(ts, node, ehAlvo)) {
+      achou = true
+      return
+    }
+    if (desestruturaEnv(ts, node, ehAlvo)) {
+      achou = true
+      return
+    }
+    ts.forEachChild(node, visitar)
+  }
+  visitar(sourceFile)
+  return achou
+}
+
+function analisaEnv(ts, alvo, excecao, ehAlvo) {
+  for (const abs of varrerArquivos(path.join(ROOT, alvo), EXTS_CODIGO)) {
+    const r = rel(abs)
+    if (r.startsWith(excecao)) continue
+    const conteudo = readFileSync(abs, 'utf8')
+    const sf = ts.createSourceFile(abs, conteudo, ts.ScriptTarget.Latest, true, scriptKindTs(ts, path.extname(abs)))
+    if (usaEnvDe(ts, sf, ehAlvo)) add('G5', r)
+  }
+}
 
 function gateG5() {
   const antes = violacoes.length
-  for (const abs of varrerArquivos(path.join(ROOT, 'api/src'), ['.ts'])) {
-    const r = rel(abs)
-    if (r.startsWith('api/src/config/')) continue
-    if (REGEX_ENV_API.test(readFileSync(abs, 'utf8'))) add('G5', r)
+
+  const tsApi = carregarTypeScript(path.join(ROOT, 'api'))
+  if (!tsApi) {
+    avisos.push('G5: pacote `typescript` não encontrado em api/node_modules — análise sintática impossível')
+  } else {
+    analisaEnv(tsApi, 'api/src', 'api/src/config/', ehProcess)
   }
-  for (const abs of varrerArquivos(path.join(ROOT, 'web/src'), ['.ts', '.tsx'])) {
-    const r = rel(abs)
-    if (r.startsWith('web/src/config/')) continue
-    if (REGEX_ENV_WEB.test(readFileSync(abs, 'utf8'))) add('G5', r)
+
+  const tsWeb = carregarTypeScript(path.join(ROOT, 'web'))
+  if (!tsWeb) {
+    avisos.push('G5: pacote `typescript` não encontrado em web/node_modules — análise sintática impossível')
+  } else {
+    analisaEnv(tsWeb, 'web/src', 'web/src/config/', ehImportMeta)
   }
-  registrar('G5', 'process.env / import.meta.env só na config', 'script próprio', antes)
+
+  registrar('G5', 'process.env / import.meta.env só na config', 'script próprio (TypeScript AST)', antes)
 }
 
 // ---------------------------------------------------------------------------

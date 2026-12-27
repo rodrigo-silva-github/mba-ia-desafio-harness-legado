@@ -1,0 +1,4 @@
+// Auditoria de escopo (G8): arquivo FORA de web/src (na raiz de web/) importando api/.
+import { TICKET_STATUSES } from '../api/src/domain/ticket'
+
+export const status = TICKET_STATUSES
