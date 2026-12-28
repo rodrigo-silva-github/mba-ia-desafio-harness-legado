@@ -1,0 +1,8 @@
+// CONTROLE NEGATIVO (G5): o alias de fora e' usado, mas o `.env` lido aqui e'
+// o do parametro local `runtime`. O gate NAO pode acusar este arquivo: era o
+// falso positivo do fecho por ARQUIVO, que ignorava o escopo lexico.
+const runtime = process
+export const titulo = runtime.title
+export function read(runtime: { env: string }) {
+  return runtime.env
+}

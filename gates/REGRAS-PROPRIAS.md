@@ -98,16 +98,26 @@ jeito de escapar da verificação. Em especial:
   devolvem o alvo** (`const pega = () => process; pega().env`,
   `function pega() { return process }`), a **função que devolve um container do
   alvo** (`const criar = () => ({ nested: [process] }); criar().nested[0].env`) e o
-  **parâmetro com valor padrão** (`function f(x = process) { return x.env.X }`) —
-  todos com fecho transitivo dentro do arquivo, repetido até parar de crescer; no
+  **parâmetro com valor padrão** (`function f(x = process) { return x.env.X }`) — todos com fecho transitivo
+  **por escopo léxico** dentro do arquivo, repetido até parar de crescer; no
   front, `import.meta.env`, `import.meta['env']` e as combinações de optional
   chaining. O fecho guarda o **caminho** de cada alvo dentro do container
   (`.nested[0]`, `.fonte`), não só o nome da raiz: assim
   `{ fonte: process, config: { env: 'modo-local' } }` acusa `wrapped.fonte.env` e
-  não acusa `wrapped.config.env`. Sem o pacote
+  não acusa `wrapped.config.env`. Cada nome resolve no escopo mais interno que o
+  declara (função, bloco, raiz), então um parâmetro `runtime` sombreia o alias de
+  fora: `read(runtime: { env: string }) { return runtime.env }` não é acusado,
+  e `var` pertence ao escopo de função. Os dois tetos da análise são derivados do
+  próprio arquivo, não números fixos: o percurso do literal é estrutural (sem teto
+  de profundidade, então aninhamento fundo cai) e a repetição do fecho para quando
+  o resultado para de mudar, com teto de rodadas proporcional ao tamanho do
+  arquivo — cadeia longa de ligações em ordem reversa cai, e o teto, se atingido,
+  sai como AVISO, nunca em silêncio. Sem o pacote
   `typescript`, a G5 emite AVISO (o comando falha alto, nunca em silêncio).
   Fica **fora**, por limite declarado: fluxo entre funções (`f(process)`), chave
-  dinâmica (`x[chave]`) e mutação de variável de outro escopo.
+  dinâmica (`x[chave]`) e container que se refere a si mesmo além do teto de
+  caminho derivado do arquivo — o conjunto de caminhos seria infinito, e o corte
+  é avisado, nunca silencioso.
 - **G8/G4/G6/G7/G9** (dependency-cruiser) varrem a raiz de `api/` e `web/`, não só
   `src/`: qualquer arquivo de `web/` que importe `api/` é barrado.
 - **G10** (knip) cobre `api/src` e `web/src` inteiros, em todas as extensões.

@@ -1,0 +1,9 @@
+// Auditoria de escopo (G5): SOMBREAMENTO por ligacao local.
+// `runtime` no escopo do arquivo e' alias de `process`, entao o acesso abaixo
+// e' violacao; dentro de `read`, o PARAMETRO `runtime` e' outro objeto (o
+// `.env` dele nao e' acesso ao ambiente) — esse par esta' no controle/.
+const runtime = process
+export const leakedEnv = runtime.env.NODE_ENV
+export function read(runtime: { env: string }) {
+  return runtime.env
+}

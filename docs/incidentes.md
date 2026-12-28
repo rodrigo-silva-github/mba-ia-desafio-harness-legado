@@ -219,3 +219,35 @@ pela propriedade irmã, que o gate não pode acusar.
 que separa "peguei o alvo" de "peguei qualquer coisa parecida".
 
 **Commit:** `4e8af17` (G5 segue o caminho dentro do container e para de acusar `.env` irmão).
+
+---
+
+## 11. Dois tetos fixos e o fecho por arquivo: a G5 escapava (e acusava) por conta do escopo
+
+**O que aconteceu.** A G5 já seguia o caminho do alvo dentro do container (incidentes 8 e 10), mas com dois
+tetos fixos — profundidade 8 no percurso do literal e 25 rodadas no fecho — e com o fecho de nomes resolvido
+**por arquivo**. Uma revalidação independente achou os três pontos: `{ n: { n: … { n: [process] } } }` com
+nove níveis passava batido; uma cadeia de 30 funções declaradas em ordem reversa parava antes do fim, **sem
+avisar** que ainda havia mudança pendente; e `const runtime = process` no arquivo fazia
+`read(runtime: { env: string }) { return runtime.env }` ser acusado — ali o `runtime` é o parâmetro, não o
+alias.
+
+**Por que aconteceu.** Os dois tetos eram números escolhidos para conter a recursão, e nenhum dos dois estava
+declarado como limite: o comentário da função prometia "qualquer profundidade". O fecho, por sua vez,
+perguntava pelo **nome** em um mapa do arquivo inteiro, sem saber em que escopo a ligação foi escrita: um nome
+declarado duas vezes (alias fora, parâmetro dentro) virava uma resposta só, a mais permissiva. A regra errava
+nos dois sentidos pelo mesmo motivo — não guardava o contexto do que estava analisando.
+
+**O que mudou.** O fecho passou a ser **por escopo léxico**: a análise monta a árvore de escopos do arquivo
+(função, bloco, raiz), resolve cada nome no escopo mais interno que o declara e classifica cada ligação contra
+o alvo — parâmetro e `var` no escopo de função, alias de fora visível para dentro, sombreamento valendo também
+na leitura. Os dois tetos saíram: o percurso do literal é estrutural (sem teto de profundidade) e o teto de
+**caminho** é derivado do arquivo (nº de literais + nº de ligações + 8), folgado para qualquer composição
+escrita à mão; o fecho repete até parar de crescer, com teto de rodadas proporcional ao tamanho do arquivo e
+**AVISO** quando é atingido. Casos versionados, cada um com controle negativo: `G5-aninhamento-profundo`,
+`G5-cadeia-longa` e `G5-sombreamento`.
+
+**Lição.** Limite de análise ou é derivado do próprio arquivo, ou é declarado como limite — e teto de rodada
+que para em silêncio é pior que teto nenhum, porque o resultado sai incompleto com cara de completo.
+
+**Commit:** `c5d6e75` (G5 resolve o alvo por escopo léxico e deriva os tetos do arquivo).

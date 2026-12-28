@@ -1,0 +1,5 @@
+// CONTROLE NEGATIVO (G5): o mesmo aninhamento profundo, mas o alvo nao esta'
+// dentro: o `.env` lido aqui e' de um objeto local. O gate NAO pode acusar
+// este arquivo — o teto de caminho nao pode virar falso positivo no fundo.
+const w = { n: { n: { n: { n: { n: { n: { n: { n: { n: [{ env: 'modo-local' }] } } } } } } } } }
+export const modoLocal = w.n.n.n.n.n.n.n.n.n[0].env
