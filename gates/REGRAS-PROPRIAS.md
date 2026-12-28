@@ -91,12 +91,20 @@ jeito de escapar da verificação. Em especial:
   `process?.['env']`, `process.env?.X`, `(process as any).env`,
   `const { env } = process`, `globalThis.process.env`, os **aliases** de `process`
   (`const runtime = process; runtime.env`), os **containers literais**
-  (`const e = [process]; e[0].env`, `const o = { p: process }; o.p.env`, e o aninhado
-  `const w = { nested: [process] }; w.nested[0].env` — o acesso é reconhecido pela **raiz** da
-  cadeia, não por um identificador solto) e as **funções que
-  devolvem o alvo** (`const pega = () => process; pega().env`) — os três com fecho transitivo
-  dentro do arquivo, repetido até parar de crescer; no front, `import.meta.env`,
-  `import.meta['env']` e as combinações de optional chaining. Sem o pacote
+  (`const e = [process]; e[0].env`, `const o = { p: process }; o.p.env`, o aninhado
+  `const w = { nested: [process] }; w.nested[0].env`, a propriedade abreviada
+  `const w = { fonte }; w.fonte.env` e o spread
+  `const w = { ...{ nested: [process] } }; w.nested[0].env`), as **funções que
+  devolvem o alvo** (`const pega = () => process; pega().env`,
+  `function pega() { return process }`), a **função que devolve um container do
+  alvo** (`const criar = () => ({ nested: [process] }); criar().nested[0].env`) e o
+  **parâmetro com valor padrão** (`function f(x = process) { return x.env.X }`) —
+  todos com fecho transitivo dentro do arquivo, repetido até parar de crescer; no
+  front, `import.meta.env`, `import.meta['env']` e as combinações de optional
+  chaining. O fecho guarda o **caminho** de cada alvo dentro do container
+  (`.nested[0]`, `.fonte`), não só o nome da raiz: assim
+  `{ fonte: process, config: { env: 'modo-local' } }` acusa `wrapped.fonte.env` e
+  não acusa `wrapped.config.env`. Sem o pacote
   `typescript`, a G5 emite AVISO (o comando falha alto, nunca em silêncio).
   Fica **fora**, por limite declarado: fluxo entre funções (`f(process)`), chave
   dinâmica (`x[chave]`) e mutação de variável de outro escopo.
@@ -108,7 +116,11 @@ jeito de escapar da verificação. Em especial:
 
 O `gates/verificar-escopo.sh` planta um exemplo versionado de cada um desses
 escapes (arquivos `.modelo` em `gates/violacoes-escopo/`) e confere que os gates
-barram.
+barram **todos** os arquivos do caso. Cada caso pode trazer também um
+**controle negativo** em `controle/`: um arquivo plantado junto que o gate não
+pode acusar. Sem ele, uma regra larga demais passa no teste trocando falso
+negativo por falso positivo (foi o caso do `.env` de propriedade irmã no G5,
+`gates/violacoes-escopo/G5-container-irmao/`).
 
 ```bash
 bash gates/verificar-escopo.sh        # todos os escopos

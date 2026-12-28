@@ -169,6 +169,9 @@ reconhecido pela **raiz** da cadeia (`w.nested[0]` → `w`). O caso é conservad
 contém o alvo em algum lugar, ler `.env` a partir dele conta como acesso ao ambiente. Fixture versionada
 `gates/violacoes-escopo/G5-container-aninhado/`.
 
+**Nota (posterior):** a escolha conservadora desta correção acusava o `.env` de uma propriedade **irmã** do
+alvo no mesmo literal — ver o incidente 10, que passou a seguir o caminho em vez da raiz.
+
 **Commit:** `bdeb591` (G5 segue o caminho composto até a raiz do container).
 
 ## 9. Ocupação de porta conferida numa família de endereço só
@@ -188,3 +191,31 @@ quem respondeu aquele endereço pode não ser a nossa API. O caso (e) de `script
 variante IPv6, com listener só em `::1`.
 
 **Commit:** `4a3d8b6` (ocupação de porta nas duas famílias e API viva após o health).
+
+## 10. Regra conservadora acusava o `.env` de uma propriedade irmã
+
+**O que aconteceu.** Para pegar o container aninhado (incidente 8), a G5 passou a marcar o **nome** do
+literal que contém o alvo em qualquer profundidade e a tratar qualquer leitura a partir dele como acesso ao
+ambiente. Um revisor mostrou o outro lado: `const wrapped = { fonte: process, config: { env: 'modo-local' } }`
+fazia `wrapped.config.env` ser acusado — e ali não há `process.env` nenhum, é o `.env` de outro objeto. Na
+mesma rodada, três formas locais continuavam passando: propriedade abreviada (`{ fonte }`), spread
+(`{ ...{ nested: [process] } }`) e função que devolve um container (`() => ({ nested: [process] })`).
+
+**Por que aconteceu.** A regra perguntava "o literal contém o alvo?" e a resposta não diz **onde**. Sem o
+caminho, toda leitura a partir da raiz virava suspeita: o que sobrava em falso negativo (formas que a
+varredura não percorria) aparecia como falso positivo (leituras que não chegam ao alvo). Um teste que só
+planta violação não vê isso — ele nunca confere que o gate deixou de acusar o que não é violação.
+
+**O que mudou.** O fecho guarda o **caminho** de cada alvo dentro do literal (`.nested[0]`, `.fonte`) e a
+acusação só sai quando a cadeia lida chega **exatamente** no alvo: `wrapped.fonte.env` é barrado,
+`wrapped.config.env` não é. O percurso do literal cobre propriedade abreviada e spread, e o retorno de
+função é percorrido como qualquer valor — o que fechou também `function pega() { return process }` e o
+parâmetro com valor padrão (`x = process`), que o fecho não enxergava por não tratar essas formas de ligação.
+`gates/verificar-escopo.sh` passou a exigir que **toda** violação plantada do caso saia com o ID (antes só a
+citada no manifesto) e a conferir um **controle negativo** em `controle/`: o mesmo container do caso, lido
+pela propriedade irmã, que o gate não pode acusar.
+
+**Lição.** Toda regra que acusa precisa de um caso que ela **não** pode acusar — o par positivo/negativo é o
+que separa "peguei o alvo" de "peguei qualquer coisa parecida".
+
+**Commit:** `4e8af17` (G5 segue o caminho dentro do container e para de acusar `.env` irmão).
