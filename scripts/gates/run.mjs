@@ -282,36 +282,159 @@ function textoLiteral(ts, node) {
   return null
 }
 
-/** Identificador cujo texto está no conjunto (uso interno dos fechos de alias). */
-function ehIdentificadorEm(ts, node, nomes) {
-  const n = nucleo(ts, node)
-  return !!n && ts.isIdentifier(n) && nomes.has(n.text)
+// ---------------------------------------------------------------------------
+// Escopos léxicos e ligações
+//
+// O fecho de nomes é por ESCOPO, não por arquivo: um `runtime` local esconde o
+// alias de fora, e a ligação vale do ponto em que foi escrita para dentro.
+// ---------------------------------------------------------------------------
+
+/** Funções e blocos abrem escopo; a raiz do arquivo é o escopo externo. */
+function abreEscopo(ts, node) {
+  return (
+    ts.isSourceFile(node) ||
+    ts.isBlock(node) ||
+    ts.isModuleBlock(node) ||
+    ehFuncao(ts, node)
+  )
 }
 
-/** `const x = ...`, `x = ...`, parâmetro com valor padrão (`x = ...`) ou `function x() {}`. */
-function parDeLigacao(ts, node) {
-  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-    return { nome: node.name.text, valor: node.initializer }
+function ehFuncao(ts, node) {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  )
+}
+
+function novoEscopo(pai, deFuncao) {
+  return { pai, nomes: new Map(), deFuncao }
+}
+
+/** `var` pertence ao escopo de função mais próximo, não ao bloco. */
+function escopoDeVar(escopo) {
+  let e = escopo
+  while (e.pai && !e.deFuncao) e = e.pai
+  return e
+}
+
+/**
+ * Ligação de nome: `const x = ...`, `x = ...`, parâmetro (`x` ou `x = ...`) e
+ * `function x() {}`. Parâmetro sem valor padrão também é ligação — é ele que
+ * sombreia o nome de fora.
+ */
+function ligacaoDe(ts, node) {
+  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+    const lista = node.parent
+    const flags = ts.isVariableDeclarationList(lista) ? lista.flags : 0
+    const ehVar = (flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) === 0
+    return { nome: node.name.text, valor: node.initializer || null, ehVar }
   }
-  if (ts.isParameter(node) && ts.isIdentifier(node.name) && node.initializer) {
-    return { nome: node.name.text, valor: node.initializer }
+  if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
+    return { nome: node.name.text, valor: node.initializer || null, ehVar: false }
   }
   if (ts.isFunctionDeclaration(node) && node.name && node.body) {
-    return { nome: node.name.text, valor: node }
+    return { nome: node.name.text, valor: node, ehVar: false }
   }
   if (
     ts.isBinaryExpression(node) &&
     node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
     ts.isIdentifier(nucleo(ts, node.left))
   ) {
-    return { nome: nucleo(ts, node.left).text, valor: node.right }
+    return { nome: nucleo(ts, node.left).text, valor: node.right, ehVar: false }
   }
   return null
 }
 
-/** Limites do fecho: profundidade de um literal e rodadas do ponto fixo. */
-const PROFUNDIDADE_MAX = 8
-const RODADAS_MAX = 25
+/**
+ * Ligações declaradas DIRETAMENTE neste escopo (sem entrar em escopo interno,
+ * que é visitado como escopo próprio). Declaração de função é o único nome que
+ * entra no escopo de fora a partir de um nó que abre escopo.
+ */
+function coletarLigacoes(ts, no, escopo, ligacoes) {
+  const registrar = (nome, valor, ehVar) => {
+    const alvo = ehVar ? escopoDeVar(escopo) : escopo
+    const lig = { nome, valor, escopo: alvo }
+    ligacoes.push(lig)
+    alvo.nomes.set(nome, lig)
+  }
+  const percorrer = (node) => {
+    if (node !== no && abreEscopo(ts, node)) {
+      if (ts.isFunctionDeclaration(node)) {
+        const l = ligacaoDe(ts, node)
+        if (l) registrar(l.nome, l.valor, false)
+      }
+      return
+    }
+    const l = ligacaoDe(ts, node)
+    if (l) registrar(l.nome, l.valor, l.ehVar)
+    ts.forEachChild(node, percorrer)
+  }
+  ts.forEachChild(no, percorrer)
+}
+
+/** Árvore de escopos do arquivo + todas as ligações, com o escopo de cada uma. */
+function montarEscopos(ts, sf) {
+  const escopoDoNo = new Map()
+  const ligacoes = []
+  const buscarFilhos = (node, escopo) => {
+    ts.forEachChild(node, (c) => {
+      if (abreEscopo(ts, c)) criar(c, escopo)
+      else buscarFilhos(c, escopo)
+    })
+  }
+  const criar = (no, pai) => {
+    const escopo = novoEscopo(pai, ehFuncao(ts, no))
+    escopoDoNo.set(no, escopo)
+    coletarLigacoes(ts, no, escopo, ligacoes)
+    buscarFilhos(no, escopo)
+    return escopo
+  }
+  criar(sf, null)
+  return { escopoDoNo, ligacoes }
+}
+
+/** Ligação que o nome resolve a partir deste escopo (o mais interno vence). */
+function resolver(escopo, nome) {
+  for (let e = escopo; e; e = e.pai) {
+    const l = e.nomes.get(nome)
+    if (l) return l
+  }
+  return null
+}
+
+/** Componentes de um caminho (`.nested[0]` -> 2). */
+function componentesDe(caminho) {
+  const m = caminho.match(/\.|\[/g)
+  return m ? m.length : 0
+}
+
+/** Quantos literais de array/objeto o arquivo tem (base do teto de caminho). */
+function contarLiterais(ts, node) {
+  let n = 0
+  const percorrer = (no) => {
+    if (ts.isArrayLiteralExpression(no) || ts.isObjectLiteralExpression(no)) n += 1
+    ts.forEachChild(no, percorrer)
+  }
+  percorrer(node)
+  return n
+}
+
+/** Nome referenciado por um nó: identificador ou chamada de função (`f()`, `f(x)`). */
+function nomeLigado(ts, node) {
+  const n = nucleo(ts, node)
+  if (!n) return null
+  if (ts.isIdentifier(n)) return { nome: n.text, chamada: false }
+  if (ts.isCallExpression(n)) {
+    const f = nucleo(ts, n.expression)
+    if (f && ts.isIdentifier(f)) return { nome: f.text, chamada: true }
+  }
+  return null
+}
 
 /** Índice numérico de um literal (`[0]`). */
 function indiceNumerico(ts, node) {
@@ -353,16 +476,32 @@ function nomeDePropriedade(ts, nome) {
   return null
 }
 
-/** Caminhos herdados quando o nó é um container conhecido (ou chamada de função que devolve um). */
-function caminhosDeContainerConhecido(ts, node, caixas, funcoesCaixa) {
+/**
+ * Info da ligação que o nó referencia, resolvida pelo escopo onde ele está.
+ * `null` quando o nome não resolve para nada (é o global) ou resolve para uma
+ * ligação local sem relação com o alvo — o sombreamento cai aqui.
+ */
+function infoDoNo(ts, pass, node, escopo) {
+  const r = nomeLigado(ts, node)
+  if (!r) return null
+  const l = resolver(escopo, r.nome)
+  return l ? pass.info.get(l) || null : null
+}
+
+/**
+ * O nó é o alvo: base (`process`, `globalThis.process`, `import.meta`), alias
+ * (`const runtime = process`), caminho dentro de container ou chamada da função
+ * que o devolve.
+ */
+function aceita(ts, pass, node, escopo) {
   const n = nucleo(ts, node)
-  if (!n) return null
-  if (ts.isIdentifier(n)) return (caixas && caixas.get(n.text)) || null
-  if (ts.isCallExpression(n) && n.arguments.length === 0) {
-    const f = nucleo(ts, n.expression)
-    if (f && ts.isIdentifier(f)) return (funcoesCaixa && funcoesCaixa.get(f.text)) || null
-  }
-  return null
+  if (!n) return false
+  if (pass.base(ts, pass, n, escopo)) return true
+  if (ehCaminhoAteAlvo(ts, pass, n, escopo)) return true
+  const info = infoDoNo(ts, pass, n, escopo)
+  if (!info) return false
+  const r = nomeLigado(ts, n)
+  return r && r.chamada ? info.tipo === 'funcao' : info.tipo === 'alvo'
 }
 
 /**
@@ -372,18 +511,14 @@ function caminhosDeContainerConhecido(ts, node, caixas, funcoesCaixa) {
  * a RAIZ do container acusava o `.env` de uma propriedade irmã
  * (`{ fonte: process, config: { env: 'modo-local' } }; wrapped.config.env`).
  */
-function ehCaminhoAteAlvo(ts, node, caixas, funcoesCaixa) {
-  if (!caixas && !funcoesCaixa) return false
+function ehCaminhoAteAlvo(ts, pass, node, escopo) {
   const c = caminhoDeAcesso(ts, node)
   if (!c || !c.raiz) return false
-  const chave = c.caminho.join('')
-  const origens = []
-  if (ts.isIdentifier(c.raiz)) origens.push([c.raiz.text, caixas])
-  else if (ts.isCallExpression(c.raiz) && c.raiz.arguments.length === 0) {
-    const f = nucleo(ts, c.raiz.expression)
-    if (f && ts.isIdentifier(f)) origens.push([f.text, funcoesCaixa])
-  }
-  return origens.some(([nome, mapa]) => !!mapa && !!mapa.get(nome) && mapa.get(nome).has(chave))
+  const info = infoDoNo(ts, pass, c.raiz, escopo)
+  if (!info || !info.caminhos) return false
+  const r = nomeLigado(ts, c.raiz)
+  const esperado = r && r.chamada ? 'funcaoCaixa' : 'caixa'
+  return info.tipo === esperado && info.caminhos.has(c.caminho.join(''))
 }
 
 /**
@@ -393,35 +528,43 @@ function ehCaminhoAteAlvo(ts, node, caixas, funcoesCaixa) {
  *
  * Registrar ONDE o alvo está dentro do literal (em vez de só marcar que ele o
  * contém) é o que permite acusar o acesso de verdade sem acusar o `.env` de uma
- * propriedade irmã. O percurso cobre array, objeto, propriedade abreviada
- * (`{ fonte }`), spread (`{ ...{ nested: [process] } }`) e aninhamento em
- * qualquer profundidade.
+ * propriedade irmã. O percurso é estrutural (sem teto de profundidade: o teto
+ * é o comprimento do CAMINHO, derivado do arquivo) e cobre array, objeto,
+ * propriedade abreviada (`{ fonte }`) e spread (`{ ...{ nested: [process] } }`).
  */
-function caminhosAteAlvo(ts, node, aceita, caixas, funcoesCaixa, profundidade = 0) {
+function caminhosAteAlvo(ts, pass, node, escopo) {
   const n = nucleo(ts, node)
-  if (!n || profundidade > PROFUNDIDADE_MAX) return null
-  if (aceita(n)) return new Set([''])
-  const herdados = caminhosDeContainerConhecido(ts, n, caixas, funcoesCaixa)
-  if (herdados) return new Set(herdados)
+  if (!n) return null
+  if (aceita(ts, pass, n, escopo)) return new Set([''])
+  const info = infoDoNo(ts, pass, n, escopo)
+  if (info) {
+    const r = nomeLigado(ts, n)
+    const esperado = r && r.chamada ? 'funcaoCaixa' : 'caixa'
+    if (info.tipo === esperado && info.caminhos && info.caminhos.size) return new Set(info.caminhos)
+    return null
+  }
   const saida = new Set()
   const somar = (prefixo, sub) => {
-    if (sub) for (const p of sub) saida.add(`${prefixo}${p}`)
+    if (!sub) return
+    for (const p of sub) {
+      const total = `${prefixo}${p}`
+      if (componentesDe(total) <= pass.teto) saida.add(total)
+      else pass.truncou = true
+    }
   }
   if (ts.isArrayLiteralExpression(n)) {
-    n.elements.forEach((el, i) => {
-      somar(`[${i}]`, caminhosAteAlvo(ts, el, aceita, caixas, funcoesCaixa, profundidade + 1))
-    })
+    n.elements.forEach((el, i) => somar(`[${i}]`, caminhosAteAlvo(ts, pass, el, escopo)))
   } else if (ts.isObjectLiteralExpression(n)) {
     for (const p of n.properties) {
       if (ts.isPropertyAssignment(p)) {
         const nome = nomeDePropriedade(ts, p.name)
         if (nome == null) continue
-        somar(`.${nome}`, caminhosAteAlvo(ts, p.initializer, aceita, caixas, funcoesCaixa, profundidade + 1))
+        somar(`.${nome}`, caminhosAteAlvo(ts, pass, p.initializer, escopo))
       } else if (ts.isShorthandPropertyAssignment(p)) {
-        somar(`.${p.name.text}`, caminhosAteAlvo(ts, p.name, aceita, caixas, funcoesCaixa, profundidade + 1))
+        somar(`.${p.name.text}`, caminhosAteAlvo(ts, pass, p.name, escopo))
       } else if (ts.isSpreadAssignment(p)) {
         // espalhar achata o container: os caminhos de dentro valem no destino
-        somar('', caminhosAteAlvo(ts, p.expression, aceita, caixas, funcoesCaixa, profundidade + 1))
+        somar('', caminhosAteAlvo(ts, pass, p.expression, escopo))
       }
     }
   }
@@ -431,155 +574,137 @@ function caminhosAteAlvo(ts, node, aceita, caixas, funcoesCaixa, profundidade = 
 /**
  * Função que devolve o alvo (`() => process`, `function () { return process }`)
  * ou um container dele (`() => ({ nested: [process] })`). O retorno é percorrido
- * como qualquer outro valor: `devolveAlvo` aceitava só o alvo direto, então
- * `const criar = () => ({ nested: [process] }); criar().nested[0].env` escapava.
+ * como qualquer outro valor, em qualquer `return` do corpo — inclusive dentro
+ * de um `if` —, sem entrar em função aninhada.
  */
-function retornoDe(ts, node, aceita, caixas, funcoesCaixa) {
+function retornoDe(ts, pass, node, escopo) {
   const n = nucleo(ts, node)
   if (!n || !n.body || !(ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n))) {
     return null
   }
-  const corpos = ts.isBlock(n.body)
-    ? n.body.statements.filter((s) => ts.isReturnStatement(s) && s.expression).map((s) => s.expression)
-    : [n.body]
+  const escopoFn = pass.escopoDoNo.get(n) || escopo
+  const retornos = []
+  if (!ts.isBlock(n.body)) {
+    retornos.push(n.body)
+  } else {
+    const percorrer = (no) => {
+      if (no !== n && ehFuncao(ts, no)) return
+      if (ts.isReturnStatement(no) && no.expression) retornos.push(no.expression)
+      ts.forEachChild(no, percorrer)
+    }
+    percorrer(n.body)
+  }
   const caminhos = new Set()
-  for (const c of corpos) {
-    const sub = caminhosAteAlvo(ts, c, aceita, caixas, funcoesCaixa, 1)
+  for (const c of retornos) {
+    const sub = caminhosAteAlvo(ts, pass, c, escopoFn)
     if (sub) for (const p of sub) caminhos.add(p)
   }
   if (caminhos.size === 0) return null
-  if (caminhos.has('')) return { alvo: true, caminhos: null }
-  return { alvo: false, caminhos }
-}
-
-/** Chamada de uma função que devolve o alvo: `pega()`. */
-function ehChamadaDe(ts, node, funcoes) {
-  const n = nucleo(ts, node)
-  if (!n || !ts.isCallExpression(n) || !funcoes) return false
-  const alvo = nucleo(ts, n.expression)
-  return !!alvo && ts.isIdentifier(alvo) && funcoes.has(alvo.text)
+  if (caminhos.has('')) return { tipo: 'funcao' }
+  return { tipo: 'funcaoCaixa', caminhos }
 }
 
 /**
- * Fecho transitivo dos nomes ligados ao alvo DENTRO deste arquivo, em quatro
- * formas — todas repetidas até parar de crescer, então cadeias de qualquer
- * tamanho caem:
+ * Um passe de classificação: as ligações do arquivo contra UM alvo (`process`,
+ * `import.meta` ou `globalThis`). O resultado por ligação é um dos quatro tipos
+ * — `alvo`, `caixa` (container do alvo, com os CAMINHOS até ele), `funcao`
+ * (devolve o alvo) e `funcaoCaixa` (devolve um container) —, e a ausência de
+ * info é o que faz uma ligação local sombrear o nome de fora.
  *
- *   - alias direto: `const runtime = process`, `runtime = process`;
- *   - container: `const embalado = [process]` ou `{ p: process }`, com o
- *     CAMINHO de cada alvo dentro do literal (`embalado[0]`, `sacola.p`), lido
- *     depois como `embalado[0].env` / `sacola.p.env`;
- *   - função que devolve o alvo: `const pega = () => process`, chamada `pega()`;
- *   - função que devolve um container do alvo: `const criar = () =>
- *     ({ nested: [process] })`, chamada `criar().nested[0]`.
- *
- * Alias só valem no arquivo em que foram escritos.
+ * `teto` é o comprimento máximo de caminho aceito: derivado do arquivo (nº de
+ * literais + nº de ligações + 8), é folgado para qualquer composição literal
+ * escrita à mão e só corta container que se refere a si mesmo, cujo conjunto de
+ * caminhos é infinito. O corte é AVISADO, nunca silencioso.
  */
-function fechoAlias(ts, sourceFile, ehBase, ctx = {}) {
-  const saida = { aliases: new Set(), caixas: new Map(), funcoes: new Set(), funcoesCaixa: new Map() }
-  const aceita = (node) =>
-    ehBase(ts, node, ctx) ||
-    ehIdentificadorEm(ts, node, saida.aliases) ||
-    ehCaminhoAteAlvo(ts, node, saida.caixas, saida.funcoesCaixa) ||
-    ehChamadaDe(ts, node, saida.funcoes)
-  let mudou = true
+function criarPass(base, aux, escopoDoNo, teto, rotulo) {
+  return { base, aux, escopoDoNo, teto, rotulo, info: new Map(), truncou: false }
+}
+
+function mesmaInfo(a, b) {
+  if (!a || !b) return a === b
+  if (a.tipo !== b.tipo) return false
+  const ca = a.caminhos || null
+  const cb = b.caminhos || null
+  if (!ca || !cb) return !ca === !cb
+  if (ca.size !== cb.size) return false
+  for (const p of ca) if (!cb.has(p)) return false
+  return true
+}
+
+/** Classifica UMA ligação contra o alvo do passe. */
+function classificar(ts, pass, lig) {
+  const v = lig.valor ? nucleo(ts, lig.valor) : null
+  if (!v) return null
+  if (aceita(ts, pass, v, lig.escopo)) return { tipo: 'alvo' }
+  const caminhos = caminhosAteAlvo(ts, pass, v, lig.escopo)
+  if (caminhos) return { tipo: 'caixa', caminhos }
+  return retornoDe(ts, pass, v, lig.escopo)
+}
+
+/**
+ * Repete a classificação até o resultado parar de mudar. Os fatos são finitos e
+ * crescem monotonicamente, então a parada é garantida — cadeia longa custa uma
+ * rodada por elo, e é por isso que o teto de rodadas é derivado do tamanho do
+ * arquivo (com teto fixo de 25, uma cadeia de 30 elos em ordem reversa
+ * escapava). Se o teto for atingido, AVISA: nunca para em silêncio.
+ */
+function classificarLigacoes(ts, pass, ligacoes) {
+  const maxRodadas = ligacoes.length * 4 + 64
   let rodada = 0
-  while (mudou && rodada < RODADAS_MAX) {
+  let mudou = true
+  while (mudou) {
+    if (rodada >= maxRodadas) {
+      avisos.push(
+        `G5: o fecho de ligações não convergiu em ${maxRodadas} rodadas (${pass.rotulo}) — a análise pode estar incompleta`,
+      )
+      break
+    }
     rodada += 1
     mudou = false
-    const marcarNome = (conjunto, nome) => {
-      if (!conjunto.has(nome)) {
-        conjunto.add(nome)
-        mudou = true
-      }
+    for (const l of ligacoes) {
+      const nova = classificar(ts, pass, l)
+      if (mesmaInfo(pass.info.get(l) || null, nova)) continue
+      if (nova) pass.info.set(l, nova)
+      else pass.info.delete(l)
+      mudou = true
     }
-    const marcarCaminhos = (mapa, nome, caminhos) => {
-      const atual = mapa.get(nome)
-      if (!atual) {
-        mapa.set(nome, new Set(caminhos))
-        mudou = true
-        return
-      }
-      for (const p of caminhos) {
-        if (!atual.has(p)) {
-          atual.add(p)
-          mudou = true
-        }
-      }
-    }
-    const visitar = (node) => {
-      const par = parDeLigacao(ts, node)
-      if (par) {
-        const valor = nucleo(ts, par.valor)
-        if (aceita(valor)) {
-          marcarNome(saida.aliases, par.nome)
-        } else {
-          const caminhos = caminhosAteAlvo(ts, valor, aceita, saida.caixas, saida.funcoesCaixa)
-          if (caminhos) {
-            marcarCaminhos(saida.caixas, par.nome, caminhos)
-          } else {
-            const ret = retornoDe(ts, valor, aceita, saida.caixas, saida.funcoesCaixa)
-            if (ret && ret.alvo) marcarNome(saida.funcoes, par.nome)
-            else if (ret) marcarCaminhos(saida.funcoesCaixa, par.nome, ret.caminhos)
-          }
-        }
-      }
-      ts.forEachChild(node, visitar)
-    }
-    visitar(sourceFile)
   }
-  return saida
 }
 
-/** O nó é `globalThis` (ou um alias dele)? */
-function ehGlobalThis(ts, node, ctx = {}) {
+/** Base: `globalThis`, o objeto global (serve para reconhecer `globalThis.process`). */
+function baseGlobalThis(ts, pass, node, escopo) {
   const n = nucleo(ts, node)
-  if (!n || !ts.isIdentifier(n)) return false
-  return n.text === 'globalThis' || (ctx.glob ? ctx.glob.has(n.text) : false)
+  return !!n && ts.isIdentifier(n) && n.text === 'globalThis' && resolver(escopo, 'globalThis') === null
+}
+
+/** `globalThis` por qualquer caminho (alias, container, chamada) — passe auxiliar. */
+function ehGlobalThis(ts, pass, node, escopo) {
+  const n = nucleo(ts, node)
+  if (!n) return false
+  if (ts.isIdentifier(n) && n.text === 'globalThis' && resolver(escopo, 'globalThis') === null) return true
+  return pass.aux ? aceita(ts, pass.aux, n, escopo) : false
 }
 
 /**
- * O nó é o objeto global `process`: direto, via `globalThis.process` /
- * `globalThis['process']`, por alias do fecho (`const runtime = process`), por
- * container literal (`embalado[0]`, `embalado.p`) ou por chamada da função que
- * o devolve (`pega()`).
+ * Base: o objeto global `process` — o identificador, desde que NÃO haja ligação
+ * local com esse nome (um parâmetro `process` é outra coisa), ou
+ * `globalThis.process` / `globalThis['process']`.
  */
-function ehProcess(ts, node, ctx = {}) {
+function baseProcess(ts, pass, node, escopo) {
   const n = nucleo(ts, node)
   if (!n) return false
-  if (ts.isIdentifier(n)) {
-    return (
-      n.text === 'process' ||
-      (ctx.proc ? ctx.proc.has(n.text) : false) ||
-      ehCaminhoAteAlvo(ts, n, ctx.caixas, ctx.funcoesCaixa)
-    )
-  }
-  if (ehCaminhoAteAlvo(ts, n, ctx.caixas, ctx.funcoesCaixa)) return true
-  if (ehChamadaDe(ts, n, ctx.funcoes)) return true
-  if (ts.isPropertyAccessExpression(n) && n.name.text === 'process') return ehGlobalThis(ts, n.expression, ctx)
+  if (ts.isIdentifier(n)) return n.text === 'process' && resolver(escopo, 'process') === null
+  if (ts.isPropertyAccessExpression(n) && n.name.text === 'process') return ehGlobalThis(ts, pass, n.expression, escopo)
   if (ts.isElementAccessExpression(n) && textoLiteral(ts, n.argumentExpression) === 'process') {
-    return ehGlobalThis(ts, n.expression, ctx)
+    return ehGlobalThis(ts, pass, n.expression, escopo)
   }
   return false
 }
 
-/**
- * O nó é `import.meta`: direto, por alias (`const m = import.meta`), por
- * container literal (`embalado[0]`) ou por chamada (`pega()`).
- */
-function ehImportMeta(ts, node, ctx = {}) {
+/** Base: `import.meta` — é sintaxe, não pode ser sombreada. */
+function baseImportMeta(ts, pass, node) {
   const n = nucleo(ts, node)
-  if (!n) return false
-  if (ts.isMetaProperty(n)) {
-    return n.keywordToken === ts.SyntaxKind.ImportKeyword && n.name.text === 'meta'
-  }
-  if (ts.isIdentifier(n)) {
-    return (
-      (ctx.meta ? ctx.meta.has(n.text) : false) || ehCaminhoAteAlvo(ts, n, ctx.metaCaixas, ctx.metaFuncoesCaixa)
-    )
-  }
-  if (ehCaminhoAteAlvo(ts, n, ctx.metaCaixas, ctx.metaFuncoesCaixa)) return true
-  return ehChamadaDe(ts, n, ctx.metaFuncoes)
+  return !!n && ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword && n.name.text === 'meta'
 }
 
 /** Acessa `.env` / `['env']` (com ou sem optional chaining) no alvo dado? */
@@ -602,11 +727,17 @@ function desestruturaEnv(ts, node, ehAlvo) {
   })
 }
 
-/** Percorre a árvore e diz se o arquivo acessa o env do alvo (`process`/`import.meta`). */
-function usaEnvDe(ts, sourceFile, ehAlvo) {
+/**
+ * Percorre a árvore levando o escopo de cada nó e diz se o arquivo acessa o env
+ * do alvo. O escopo importa também na LEITURA, não só na ligação: `runtime.env`
+ * dentro de uma função é o parâmetro local, não o alias de fora.
+ */
+function usaEnvDe(ts, pass, sourceFile, escopoDoNo) {
   let achou = false
-  const visitar = (node) => {
+  const visitar = (node, escopo) => {
     if (achou) return
+    const proprio = escopoDoNo.get(node) || escopo
+    const ehAlvo = (t, n) => aceita(t, pass, n, proprio)
     if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && acessaEnv(ts, node, ehAlvo)) {
       achou = true
       return
@@ -615,9 +746,9 @@ function usaEnvDe(ts, sourceFile, ehAlvo) {
       achou = true
       return
     }
-    ts.forEachChild(node, visitar)
+    ts.forEachChild(node, (c) => visitar(c, proprio))
   }
-  visitar(sourceFile)
+  visitar(sourceFile, escopoDoNo.get(sourceFile) || null)
   return achou
 }
 
@@ -627,23 +758,23 @@ function analisaEnv(ts, alvo, excecao, modo) {
     if (r.startsWith(excecao)) continue
     const conteudo = readFileSync(abs, 'utf8')
     const sf = ts.createSourceFile(abs, conteudo, ts.ScriptTarget.Latest, true, scriptKindTs(ts, path.extname(abs)))
-    // O fecho de alias é por arquivo: `const runtime = process` num arquivo não
-    // vale em outro. `globalThis` primeiro porque o fecho de `process` o consulta.
-    const ctx = {}
-    const glob = fechoAlias(ts, sf, ehGlobalThis)
-    ctx.glob = glob.aliases
-    const proc = fechoAlias(ts, sf, ehProcess, ctx)
-    ctx.proc = proc.aliases
-    ctx.caixas = proc.caixas
-    ctx.funcoes = proc.funcoes
-    ctx.funcoesCaixa = proc.funcoesCaixa
-    const meta = fechoAlias(ts, sf, ehImportMeta, ctx)
-    ctx.meta = meta.aliases
-    ctx.metaCaixas = meta.caixas
-    ctx.metaFuncoes = meta.funcoes
-    ctx.metaFuncoesCaixa = meta.funcoesCaixa
-    const ehAlvo = modo === 'meta' ? ehImportMeta : ehProcess
-    if (usaEnvDe(ts, sf, (t, n) => ehAlvo(t, n, ctx))) add('G5', r)
+    const { escopoDoNo, ligacoes } = montarEscopos(ts, sf)
+    // Teto de caminho derivado do arquivo: um caminho tem, no máximo, um
+    // componente por literal do arquivo, então nenhuma composição escrita à mão
+    // o alcança. Ele só corta container que se refere a si mesmo, cujo conjunto
+    // de caminhos é infinito — e o corte é avisado, não silencioso.
+    const teto = contarLiterais(ts, sf) + ligacoes.length + 8
+    // `globalThis` primeiro porque a análise de `process` o consulta.
+    const passGlob = criarPass(baseGlobalThis, null, escopoDoNo, teto, 'globalThis')
+    classificarLigacoes(ts, passGlob, ligacoes)
+    const passAlvo = criarPass(modo === 'meta' ? baseImportMeta : baseProcess, passGlob, escopoDoNo, teto, modo)
+    classificarLigacoes(ts, passAlvo, ligacoes)
+    if (passGlob.truncou || passAlvo.truncou) {
+      avisos.push(
+        `G5: caminho mais fundo que o teto (${teto}) foi cortado em ${r} — container que se refere a si mesmo?`,
+      )
+    }
+    if (usaEnvDe(ts, passAlvo, sf, escopoDoNo)) add('G5', r)
   }
 }
 
