@@ -152,3 +152,39 @@ segundo plano é o do subshell (o node ficava órfão segurando a porta) e a por
 senão o próximo caminho repete o defeito e o teste que cobre o caminho antigo não avisa.
 
 **Commit:** `bb3560a` (decisão de portas do `up` com o marcador).
+
+## 8. Marcar o nome do container não bastava: o acesso vinha por caminho composto
+
+**O que aconteceu.** A G5 passou a marcar o nome ligado a um literal que contém o alvo (`const e =
+[process]`) e a reconhecer `e[0].env`. Com o alvo **aninhado** — `const w = { nested: [process] }` — o
+nome estava marcado, mas a leitura chegava por `w.nested[0].env`: vinha por propriedade antes do elemento,
+e a checagem só olhava um identificador solto. Passava.
+
+**Por que aconteceu.** A checagem perguntava "o nó é exatamente esta variável?" em vez de "de onde parte
+esta leitura?". Cada forma nova pedia mais uma condição, e as condições cresciam em número enquanto a
+cobertura não crescia junto.
+
+**O que mudou.** O literal é varrido em qualquer profundidade (container dentro de container) e o acesso é
+reconhecido pela **raiz** da cadeia (`w.nested[0]` → `w`). O caso é conservador de propósito: se o literal
+contém o alvo em algum lugar, ler `.env` a partir dele conta como acesso ao ambiente. Fixture versionada
+`gates/violacoes-escopo/G5-container-aninhado/`.
+
+**Commit:** `bdeb591` (G5 segue o caminho composto até a raiz do container).
+
+## 9. Ocupação de porta conferida numa família de endereço só
+
+**O que aconteceu.** `port_is_free` tentava bind só em `127.0.0.1`, enquanto o `wait_for_http` já testava
+`127.0.0.1` e `::1`. Como a API sobe com `app.listen(porta)` — bind em `::`, todas as interfaces —, um
+listener só em IPv6 na porta persistida não era visto como ocupação: o `up` dizia "portas reaproveitadas",
+não subia a API (que morria em `EADDRINUSE`) e o `/api/health` era respondido pelo servidor alheio, com
+exit 0.
+
+**Por que aconteceu.** As duas checagens olhavam o mesmo endereço com lentes diferentes: uma família na
+ocupação, duas na saúde. A diferença não vinha de requisito nenhum — vinha de onde cada linha foi escrita.
+
+**O que mudou.** `port_is_free` testa as duas famílias (EADDRINUSE em qualquer uma já conta como ocupada;
+família indisponível segue para a próxima), e o `up` confere o pidfile da API **depois** do health check —
+quem respondeu aquele endereço pode não ser a nossa API. O caso (e) de `scripts/testes-pidfile.sh` ganhou a
+variante IPv6, com listener só em `::1`.
+
+**Commit:** `4a3d8b6` (ocupação de porta nas duas famílias e API viva após o health).
