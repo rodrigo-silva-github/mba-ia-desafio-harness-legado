@@ -94,12 +94,16 @@ o ID e o arquivo na mesma linha e desfaz tudo. Termina com código 0 só quando 
 
 **Escopo e extensões.** Toda regra varre **todas** as extensões de código (`.ts`, `.tsx`, `.js`,
 `.jsx`, `.mjs`, `.cjs`, `.mts`, `.cts`) nas pastas que descreve, e nenhuma pasta fixa fica fora: trocar a extensão ou
-sair de `src/` não escapa da verificação. A G5 usa a árvore sintática do TypeScript (pega
-`process?.['env']`, `(process as any).env`, `const { env } = process`, `globalThis.process.env`,
-`import.meta['env']`, `const runtime = process; runtime.env` e afins — inclusive
-**aliases**, com fecho transitivo dentro do arquivo); G4/G6/G7/G8/G9 varrem a raiz de `api/` e `web/`; a G10 cobre
-`api/src` e `web/src` inteiros. O `gates/verificar-escopo.sh` prova cada um desses escopos, no mesmo
-formato do `kit-gates/`:
+sair de `src/` não escapa da verificação — a lista é **uma só** (`gates/rules/util.mjs`), para não voltar a
+divergir entre scanners. A G5 usa a árvore sintática do TypeScript e resolve o alvo por fecho transitivo
+dentro do arquivo: `process?.['env']`, `(process as any).env`, `const { env } = process`,
+`globalThis.process.env`, `import.meta['env']`, alias (`const runtime = process; runtime.env`),
+**container literal** (`const e = [process]; e[0].env`, `const o = { p: process }; o.p.env`) e **função que
+devolve o alvo** (`const pega = () => process; pega().env`); G4/G6/G7/G8/G9 varrem a raiz de `api/` e `web/`;
+a G10 cobre `api/src` e `web/src` inteiros; a G11 varre a mesma lista de extensões. O que **fica fora** é
+declarado, não escondido: fluxo entre funções (`f(process)`), chave dinâmica (`x[chave]`) e mutação de
+variável em outro escopo — análise interprocedural está fora do que um scanner de gate faz. O
+`gates/verificar-escopo.sh` prova cada um desses escopos, no mesmo formato do `kit-gates/`:
 
 ```bash
 bash gates/verificar-escopo.sh        # todos os escopos
@@ -129,7 +133,12 @@ cd api && npm run test:integration   # exigem um banco balcao_test migrado
 cd blackbox && npm ci && API_URL=<url-da-api-da-sua-copia> npm test   # caixa-preta
 ```
 
-A suíte caixa-preta é o contrato da API: rotas, corpos, status e códigos de erro não mudam.
+A suíte caixa-preta é o contrato da API: rotas, corpos, status e códigos de erro não mudam. Rode pelo
+script da própria suíte (`npm test`), **não** por `npx vitest run`: o script já passa
+`--no-file-parallelism`, e é assim de propósito — os 8 arquivos compartilham o mesmo banco, e em paralelo
+as asserções de contagem (`stats.test.ts`, `tickets.test.ts`) veem os chamados que os outros arquivos
+criaram no mesmo instante. Rodando em paralelo a suíte falha por interferência, não por defeito do app:
+medido na mesma cópia, `npm test` deu 51/51 em duas execuções e `npx vitest run` falhou nas duas.
 
 ## Decisões
 

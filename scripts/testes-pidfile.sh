@@ -25,7 +25,9 @@
 #   (c) o start_bg (o mesmo que o up.sh usa) NAO considera "ja no ar" um pidfile
 #       estrangeiro, e so diz "ja no ar" quando o processo carrega o marcador;
 #   (d) COLISAO de inicio: processo vivo SEM o marcador, com o pidfile gravando a
-#       identidade de inicio VERDADEIRA dele, NAO e tratado como desta copia.
+#       identidade de inicio VERDADEIRA dele, NAO e tratado como desta copia;
+#   (e) a decisao de PORTAS do up (`portas_reaproveitaveis`) nao reaproveita
+#       porta ocupada por servidor alheio — so por processo desta copia.
 #
 # Sai com codigo != 0 se qualquer caso falhar.
 set -uo pipefail
@@ -205,6 +207,76 @@ else
   falha "down.sh MATOU um processo alheio com identidade de inicio coincidente (pid $COLIDE)"
 fi
 kill -9 "$COLIDE" 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
+titulo "(e) o up nao reaproveita porta ocupada por servidor alheio"
+porta_livre() {
+  node -e 'const net=require("net");const s=net.createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})'
+}
+# Servidor TCP que so fica escutando. O node e chamado DIRETO (sem funcao de
+# apoio) para o `$!` ser o PID do proprio node: dentro de uma funcao em segundo
+# plano o `$!` e o do subshell e o node fica orfao ocupando a porta.
+SERVIDOR='require("net").createServer(()=>{}).listen(Number(process.argv[1]),"127.0.0.1")'
+esperar_porta() { # <porta> — espera a porta ficar ocupada
+  local i=0
+  while port_is_free "$1"; do
+    i=$((i + 1))
+    [ "$i" -gt 200 ] && return 1
+    sleep 0.05
+  done
+  return 0
+}
+
+PORTA_ALHEIA="$(porta_livre)"
+PORTA_PROPRIA="$(porta_livre)"
+rm -f "$RUN_DIR/api.pid" "$RUN_DIR/web.pid"
+
+# Servidor alheio: sem marcador, ocupando a porta.
+node -e "$SERVIDOR" "$PORTA_ALHEIA" >/dev/null 2>&1 &
+ALHEIO_E=$!
+disown "$ALHEIO_E" 2>/dev/null || true
+if esperar_porta "$PORTA_ALHEIA"; then
+  ok "servidor alheio escutando na porta $PORTA_ALHEIA"
+else
+  falha "nao consegui ocupar a porta; cenario invalido"
+fi
+
+# O pidfile do servico alheio com a identidade de inicio VERDADEIRA dele: era o
+# que enganava a decisao de portas do up, que conferia o pidfile sem o marcador
+# e concluia "portas reaproveitadas" — com a API morrendo em EADDRINUSE depois.
+pidfile_write "$RUN_DIR/api.pid" "$ALHEIO_E"
+if pidfile_pertence_a_copia "$RUN_DIR/api.pid" "$MARCA"; then
+  falha "cenario invalido: pidfile de servidor alheio reconhecido como desta copia"
+else
+  ok "pidfile do servidor alheio nao e desta copia"
+fi
+if portas_reaproveitaveis "$RUN_DIR" "$MARCA" balcao-teste "$PORTA_ALHEIA" "$PORTA_PROPRIA" "$PORTA_PROPRIA"; then
+  falha "up reaproveitaria porta ocupada por servidor alheio"
+else
+  ok "up NAO reaproveita porta de servidor alheio (aloca portas novas)"
+fi
+kill -9 "$ALHEIO_E" 2>/dev/null || true
+
+# O contrario: processo DESTA copia na porta pode continuar nela.
+bash "$SCRIPT_DIR/servico.sh" "$MARCA" node -e "$SERVIDOR" "$PORTA_PROPRIA" >/dev/null 2>&1 &
+NOSSO_E=$!
+disown "$NOSSO_E" 2>/dev/null || true
+if esperar_porta "$PORTA_PROPRIA"; then
+  ok "servico desta copia escutando na porta $PORTA_PROPRIA"
+else
+  falha "nao consegui subir o servico proprio; cenario invalido"
+fi
+pidfile_write "$RUN_DIR/api.pid" "$NOSSO_E"
+if portas_reaproveitaveis "$RUN_DIR" "$MARCA" balcao-teste "$PORTA_PROPRIA" "$PORTA_ALHEIA" "$PORTA_ALHEIA"; then
+  ok "up reaproveita a porta quando o processo e desta copia"
+else
+  falha "up recusou a porta de um processo proprio"
+fi
+
+# O node e filho do servico.sh: mata os dois para nao deixar porta ocupada.
+FILHO_E="$(pgrep -P "$NOSSO_E" 2>/dev/null | head -1 || true)"
+kill -9 "$NOSSO_E" 2>/dev/null || true
+[ -n "$FILHO_E" ] && kill -9 "$FILHO_E" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 printf '\n========================================\n'

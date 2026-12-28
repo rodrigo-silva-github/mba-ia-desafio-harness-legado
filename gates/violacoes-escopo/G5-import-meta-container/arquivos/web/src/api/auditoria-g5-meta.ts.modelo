@@ -1,0 +1,4 @@
+// Auditoria de escopo (G5): import.meta escondido num container literal, no web.
+// O fecho de alias vale para os dois alvos — `process` na API e `import.meta` aqui.
+const embalado = [import.meta]
+export const leakedEnv = embalado[0].env.VITE_API_URL
