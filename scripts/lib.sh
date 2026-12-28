@@ -237,6 +237,28 @@ kill_tree() {
   kill_pid_verified "$pid"
 }
 
+# Decide se as portas gravadas no arquivo de portas ainda podem ser
+# reaproveitadas por ESTA copia. Porta ocupada só conta como nossa se o pidfile
+# do servico apontar para processo desta copia (mesmo marcador) — um servidor
+# alheio na porta nos faz alocar portas novas, em vez de anunciar sucesso e
+# deixar a API morrer com EADDRINUSE.
+# Uso: portas_reaproveitaveis <run_dir> <marcador> <projeto_docker> <api> <web> <postgres>
+#   0 = pode reaproveitar; 1 = precisa de portas novas
+portas_reaproveitaveis() {
+  local run_dir="${1:-}" marca="${2:-}" projeto="${3:-}" api="${4:-}" web="${5:-}" pg="${6:-}"
+  if ! port_is_free "$api"; then
+    pidfile_pertence_a_copia "$run_dir/api.pid" "$marca" || return 1
+  fi
+  if ! port_is_free "$web"; then
+    pidfile_pertence_a_copia "$run_dir/web.pid" "$marca" || return 1
+  fi
+  if ! port_is_free "$pg"; then
+    docker ps --filter "label=com.docker.compose.project=$projeto" --format '{{.Names}}' 2>/dev/null \
+      | grep -q . || return 1
+  fi
+  return 0
+}
+
 # --- espera ---------------------------------------------------------------
 
 # Espera uma porta TCP aceitar conexao, testando IPv4 e IPv6 de loopback.
