@@ -241,7 +241,9 @@ nos dois sentidos pelo mesmo motivo — não guardava o contexto do que estava a
 **O que mudou.** O fecho passou a ser **por escopo léxico**: a análise monta a árvore de escopos do arquivo
 (função, bloco, raiz), resolve cada nome no escopo mais interno que o declara e classifica cada ligação contra
 o alvo — parâmetro e `var` no escopo de função, alias de fora visível para dentro, sombreamento valendo também
-na leitura. Os dois tetos saíram: o percurso do literal é estrutural (sem teto de profundidade) e o teto de
+na leitura; **atribuição** escreve na variável do escopo em que ela vive (`a30 = a29` dentro de um bloco muda o
+`a30` de fora, e a leitura depois do bloco enxerga o valor) e mais de uma escrita no mesmo nome vale como
+união. Os dois tetos saíram: o percurso do literal é estrutural (sem teto de profundidade) e o teto de
 **caminho** é derivado do arquivo (nº de literais + nº de ligações + 8), folgado para qualquer composição
 escrita à mão; o fecho repete até parar de crescer, com teto de rodadas proporcional ao tamanho do arquivo e
 **AVISO** quando é atingido. Casos versionados, cada um com controle negativo: `G5-aninhamento-profundo`,
@@ -250,4 +252,5 @@ escrita à mão; o fecho repete até parar de crescer, com teto de rodadas propo
 **Lição.** Limite de análise ou é derivado do próprio arquivo, ou é declarado como limite — e teto de rodada
 que para em silêncio é pior que teto nenhum, porque o resultado sai incompleto com cara de completo.
 
-**Commit:** `c5d6e75` (G5 resolve o alvo por escopo léxico e deriva os tetos do arquivo).
+**Commits:** `c5d6e75` (fecho por escopo e tetos derivados do arquivo) e `a69a952` (atribuição escreve na
+variável do escopo em que ela vive).

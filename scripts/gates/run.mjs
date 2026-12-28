@@ -332,20 +332,20 @@ function ligacaoDe(ts, node) {
     const lista = node.parent
     const flags = ts.isVariableDeclarationList(lista) ? lista.flags : 0
     const ehVar = (flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) === 0
-    return { nome: node.name.text, valor: node.initializer || null, ehVar }
+    return { nome: node.name.text, valor: node.initializer || null, ehVar, atrib: false }
   }
   if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
-    return { nome: node.name.text, valor: node.initializer || null, ehVar: false }
+    return { nome: node.name.text, valor: node.initializer || null, ehVar: false, atrib: false }
   }
   if (ts.isFunctionDeclaration(node) && node.name && node.body) {
-    return { nome: node.name.text, valor: node, ehVar: false }
+    return { nome: node.name.text, valor: node, ehVar: false, atrib: false }
   }
   if (
     ts.isBinaryExpression(node) &&
     node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
     ts.isIdentifier(nucleo(ts, node.left))
   ) {
-    return { nome: nucleo(ts, node.left).text, valor: node.right, ehVar: false }
+    return { nome: nucleo(ts, node.left).text, valor: node.right, ehVar: false, atrib: true }
   }
   return null
 }
@@ -354,24 +354,43 @@ function ligacaoDe(ts, node) {
  * Ligações declaradas DIRETAMENTE neste escopo (sem entrar em escopo interno,
  * que é visitado como escopo próprio). Declaração de função é o único nome que
  * entra no escopo de fora a partir de um nó que abre escopo.
+ *
+ * `var` vai para o escopo de função e ATRIBUIÇÃO escreve na variável já
+ * declarada, no escopo em que ela vive: `a30 = a29` dentro de um bloco não cria
+ * um `a30` novo, ele muda o de fora — é por isso que a leitura depois do bloco
+ * vê o valor. Um nome pode ter mais de uma ligação no mesmo escopo (declaração e
+ * escritas seguintes), e a resolução devolve todas: vale a união, que é o lado
+ * conservador.
  */
 function coletarLigacoes(ts, no, escopo, ligacoes) {
-  const registrar = (nome, valor, ehVar) => {
-    const alvo = ehVar ? escopoDeVar(escopo) : escopo
+  const registrar = (nome, valor, ehVar, atrib) => {
+    let alvo = escopo
+    if (ehVar) {
+      alvo = escopoDeVar(escopo)
+    } else if (atrib) {
+      for (let e = escopo; e; e = e.pai) {
+        if (e.nomes.has(nome)) {
+          alvo = e
+          break
+        }
+      }
+    }
     const lig = { nome, valor, escopo: alvo }
     ligacoes.push(lig)
-    alvo.nomes.set(nome, lig)
+    const atual = alvo.nomes.get(nome)
+    if (atual) atual.push(lig)
+    else alvo.nomes.set(nome, [lig])
   }
   const percorrer = (node) => {
     if (node !== no && abreEscopo(ts, node)) {
       if (ts.isFunctionDeclaration(node)) {
         const l = ligacaoDe(ts, node)
-        if (l) registrar(l.nome, l.valor, false)
+        if (l) registrar(l.nome, l.valor, false, false)
       }
       return
     }
     const l = ligacaoDe(ts, node)
-    if (l) registrar(l.nome, l.valor, l.ehVar)
+    if (l) registrar(l.nome, l.valor, l.ehVar, l.atrib)
     ts.forEachChild(node, percorrer)
   }
   ts.forEachChild(no, percorrer)
@@ -398,13 +417,16 @@ function montarEscopos(ts, sf) {
   return { escopoDoNo, ligacoes }
 }
 
-/** Ligação que o nome resolve a partir deste escopo (o mais interno vence). */
+/**
+ * Ligações que o nome do nó resolve a partir deste escopo (o mais interno que o
+ * declara vence; dentro dele, todas as ligações valem).
+ */
 function resolver(escopo, nome) {
   for (let e = escopo; e; e = e.pai) {
-    const l = e.nomes.get(nome)
-    if (l) return l
+    const lista = e.nomes.get(nome)
+    if (lista) return lista
   }
-  return null
+  return []
 }
 
 /** Componentes de um caminho (`.nested[0]` -> 2). */
@@ -477,15 +499,19 @@ function nomeDePropriedade(ts, nome) {
 }
 
 /**
- * Info da ligação que o nó referencia, resolvida pelo escopo onde ele está.
- * `null` quando o nome não resolve para nada (é o global) ou resolve para uma
- * ligação local sem relação com o alvo — o sombreamento cai aqui.
+ * Info das ligações que o nó referencia, resolvidas pelo escopo onde ele está.
+ * Lista vazia quando o nome não resolve para nada (é o global) ou resolve só
+ * para ligação local sem relação com o alvo — o sombreamento cai aqui.
  */
-function infoDoNo(ts, pass, node, escopo) {
+function infosDoNo(ts, pass, node, escopo) {
   const r = nomeLigado(ts, node)
-  if (!r) return null
-  const l = resolver(escopo, r.nome)
-  return l ? pass.info.get(l) || null : null
+  if (!r) return { r: null, infos: [] }
+  const infos = []
+  for (const l of resolver(escopo, r.nome)) {
+    const info = pass.info.get(l)
+    if (info) infos.push(info)
+  }
+  return { r, infos }
 }
 
 /**
@@ -498,10 +524,9 @@ function aceita(ts, pass, node, escopo) {
   if (!n) return false
   if (pass.base(ts, pass, n, escopo)) return true
   if (ehCaminhoAteAlvo(ts, pass, n, escopo)) return true
-  const info = infoDoNo(ts, pass, n, escopo)
-  if (!info) return false
-  const r = nomeLigado(ts, n)
-  return r && r.chamada ? info.tipo === 'funcao' : info.tipo === 'alvo'
+  const { r, infos } = infosDoNo(ts, pass, n, escopo)
+  if (!r) return false
+  return r.chamada ? infos.some((i) => i.tipo === 'funcao') : infos.some((i) => i.tipo === 'alvo')
 }
 
 /**
@@ -514,11 +539,11 @@ function aceita(ts, pass, node, escopo) {
 function ehCaminhoAteAlvo(ts, pass, node, escopo) {
   const c = caminhoDeAcesso(ts, node)
   if (!c || !c.raiz) return false
-  const info = infoDoNo(ts, pass, c.raiz, escopo)
-  if (!info || !info.caminhos) return false
-  const r = nomeLigado(ts, c.raiz)
-  const esperado = r && r.chamada ? 'funcaoCaixa' : 'caixa'
-  return info.tipo === esperado && info.caminhos.has(c.caminho.join(''))
+  const { r, infos } = infosDoNo(ts, pass, c.raiz, escopo)
+  if (!r) return false
+  const chave = c.caminho.join('')
+  const esperado = r.chamada ? 'funcaoCaixa' : 'caixa'
+  return infos.some((i) => i.tipo === esperado && i.caminhos && i.caminhos.has(chave))
 }
 
 /**
@@ -536,12 +561,14 @@ function caminhosAteAlvo(ts, pass, node, escopo) {
   const n = nucleo(ts, node)
   if (!n) return null
   if (aceita(ts, pass, n, escopo)) return new Set([''])
-  const info = infoDoNo(ts, pass, n, escopo)
-  if (info) {
-    const r = nomeLigado(ts, n)
-    const esperado = r && r.chamada ? 'funcaoCaixa' : 'caixa'
-    if (info.tipo === esperado && info.caminhos && info.caminhos.size) return new Set(info.caminhos)
-    return null
+  const { r, infos } = infosDoNo(ts, pass, n, escopo)
+  if (r) {
+    const esperado = r.chamada ? 'funcaoCaixa' : 'caixa'
+    const herdados = new Set()
+    for (const i of infos) {
+      if (i.tipo === esperado && i.caminhos) for (const p of i.caminhos) herdados.add(p)
+    }
+    return herdados.size ? herdados : null
   }
   const saida = new Set()
   const somar = (prefixo, sub) => {
@@ -674,14 +701,14 @@ function classificarLigacoes(ts, pass, ligacoes) {
 /** Base: `globalThis`, o objeto global (serve para reconhecer `globalThis.process`). */
 function baseGlobalThis(ts, pass, node, escopo) {
   const n = nucleo(ts, node)
-  return !!n && ts.isIdentifier(n) && n.text === 'globalThis' && resolver(escopo, 'globalThis') === null
+  return !!n && ts.isIdentifier(n) && n.text === 'globalThis' && resolver(escopo, 'globalThis').length === 0
 }
 
 /** `globalThis` por qualquer caminho (alias, container, chamada) — passe auxiliar. */
 function ehGlobalThis(ts, pass, node, escopo) {
   const n = nucleo(ts, node)
   if (!n) return false
-  if (ts.isIdentifier(n) && n.text === 'globalThis' && resolver(escopo, 'globalThis') === null) return true
+  if (ts.isIdentifier(n) && n.text === 'globalThis' && resolver(escopo, 'globalThis').length === 0) return true
   return pass.aux ? aceita(ts, pass.aux, n, escopo) : false
 }
 
@@ -693,7 +720,7 @@ function ehGlobalThis(ts, pass, node, escopo) {
 function baseProcess(ts, pass, node, escopo) {
   const n = nucleo(ts, node)
   if (!n) return false
-  if (ts.isIdentifier(n)) return n.text === 'process' && resolver(escopo, 'process') === null
+  if (ts.isIdentifier(n)) return n.text === 'process' && resolver(escopo, 'process').length === 0
   if (ts.isPropertyAccessExpression(n) && n.name.text === 'process') return ehGlobalThis(ts, pass, n.expression, escopo)
   if (ts.isElementAccessExpression(n) && textoLiteral(ts, n.argumentExpression) === 'process') {
     return ehGlobalThis(ts, pass, n.expression, escopo)
