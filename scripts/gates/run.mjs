@@ -303,30 +303,73 @@ function parDeLigacao(ts, node) {
   return null
 }
 
+/** Literal de array/objeto que contém o alvo (ou um alias dele) em algum lugar. */
+function contemAlvo(ts, node, aceita) {
+  const n = nucleo(ts, node)
+  if (!n) return false
+  if (ts.isArrayLiteralExpression(n)) return n.elements.some((el) => aceita(el))
+  if (ts.isObjectLiteralExpression(n)) {
+    return n.properties.some((p) => ts.isPropertyAssignment(p) && aceita(p.initializer))
+  }
+  return false
+}
+
+/** Função que devolve o alvo: `() => process` ou `function () { return process }`. */
+function devolveAlvo(ts, node, aceita) {
+  const n = nucleo(ts, node)
+  if (!n || !(ts.isArrowFunction(n) || ts.isFunctionExpression(n))) return false
+  if (!ts.isBlock(n.body)) return aceita(n.body)
+  return n.body.statements.some((s) => ts.isReturnStatement(s) && s.expression && aceita(s.expression))
+}
+
+/** Chamada de uma função que devolve o alvo: `pega()`. */
+function ehChamadaDe(ts, node, funcoes) {
+  const n = nucleo(ts, node)
+  if (!n || !ts.isCallExpression(n) || !funcoes) return false
+  const alvo = nucleo(ts, n.expression)
+  return !!alvo && ts.isIdentifier(alvo) && funcoes.has(alvo.text)
+}
+
 /**
- * Fecho transitivo dos nomes ligados ao alvo DENTRO deste arquivo: pega
- * `const runtime = process` e também `const a = process; const b = a`. O fecho
- * repete até parar de crescer, então cadeias de alias de qualquer tamanho caem —
- * é o que fecha o probe `const runtime = process; runtime.env.NODE_ENV`.
- * (Alias só valem no arquivo em que foram escritos.)
+ * Fecho transitivo dos nomes ligados ao alvo DENTRO deste arquivo, em três
+ * formas — todas repetidas até parar de crescer, então cadeias de qualquer
+ * tamanho caem:
+ *
+ *   - alias direto: `const runtime = process`, `runtime = process`;
+ *   - container: `const embalado = [process]` ou `{ p: process }`, lido depois
+ *     como `embalado[0].env` / `embalado.p.env`;
+ *   - função que devolve o alvo: `const pega = () => process`, chamada `pega()`.
+ *
+ * Alias só valem no arquivo em que foram escritos.
  */
 function fechoAlias(ts, sourceFile, ehBase, ctx = {}) {
-  const nomes = new Set()
-  const aceita = (node) => ehBase(ts, node, ctx) || ehIdentificadorEm(ts, node, nomes)
+  const saida = { aliases: new Set(), caixas: new Set(), funcoes: new Set() }
+  const aceita = (node) =>
+    ehBase(ts, node, ctx) ||
+    ehIdentificadorEm(ts, node, saida.aliases) ||
+    ehIdentificadorEm(ts, node, saida.caixas) ||
+    ehChamadaDe(ts, node, saida.funcoes)
   let mudou = true
   while (mudou) {
     mudou = false
+    const marcar = (conjunto, nome) => {
+      if (!conjunto.has(nome)) {
+        conjunto.add(nome)
+        mudou = true
+      }
+    }
     const visitar = (node) => {
       const par = parDeLigacao(ts, node)
-      if (par && aceita(par.valor) && !nomes.has(par.nome)) {
-        nomes.add(par.nome)
-        mudou = true
+      if (par) {
+        if (contemAlvo(ts, par.valor, aceita)) marcar(saida.caixas, par.nome)
+        else if (devolveAlvo(ts, par.valor, aceita)) marcar(saida.funcoes, par.nome)
+        else if (aceita(par.valor)) marcar(saida.aliases, par.nome)
       }
       ts.forEachChild(node, visitar)
     }
     visitar(sourceFile)
   }
-  return nomes
+  return saida
 }
 
 /** O nó é `globalThis` (ou um alias dele)? */
@@ -338,12 +381,25 @@ function ehGlobalThis(ts, node, ctx = {}) {
 
 /**
  * O nó é o objeto global `process`: direto, via `globalThis.process` /
- * `globalThis['process']`, ou por qualquer alias do fecho (`const runtime = process`).
+ * `globalThis['process']`, por alias do fecho (`const runtime = process`), por
+ * container literal (`embalado[0]`, `embalado.p`) ou por chamada da função que
+ * o devolve (`pega()`).
  */
 function ehProcess(ts, node, ctx = {}) {
   const n = nucleo(ts, node)
   if (!n) return false
-  if (ts.isIdentifier(n)) return n.text === 'process' || (ctx.proc ? ctx.proc.has(n.text) : false)
+  if (ts.isIdentifier(n)) {
+    return (
+      n.text === 'process' ||
+      (ctx.proc ? ctx.proc.has(n.text) : false) ||
+      (ctx.caixas ? ctx.caixas.has(n.text) : false)
+    )
+  }
+  if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
+    const base = nucleo(ts, n.expression)
+    if (base && ts.isIdentifier(base) && ctx.caixas && ctx.caixas.has(base.text)) return true
+  }
+  if (ehChamadaDe(ts, n, ctx.funcoes)) return true
   if (ts.isPropertyAccessExpression(n) && n.name.text === 'process') return ehGlobalThis(ts, n.expression, ctx)
   if (ts.isElementAccessExpression(n) && textoLiteral(ts, n.argumentExpression) === 'process') {
     return ehGlobalThis(ts, n.expression, ctx)
@@ -351,14 +407,26 @@ function ehProcess(ts, node, ctx = {}) {
   return false
 }
 
-/** O nó é `import.meta`, direto ou por alias (`const m = import.meta`)? */
+/**
+ * O nó é `import.meta`: direto, por alias (`const m = import.meta`), por
+ * container literal (`embalado[0]`) ou por chamada (`pega()`).
+ */
 function ehImportMeta(ts, node, ctx = {}) {
   const n = nucleo(ts, node)
   if (!n) return false
   if (ts.isMetaProperty(n)) {
     return n.keywordToken === ts.SyntaxKind.ImportKeyword && n.name.text === 'meta'
   }
-  return ts.isIdentifier(n) && (ctx.meta ? ctx.meta.has(n.text) : false)
+  if (ts.isIdentifier(n)) {
+    return (
+      (ctx.meta ? ctx.meta.has(n.text) : false) || (ctx.metaCaixas ? ctx.metaCaixas.has(n.text) : false)
+    )
+  }
+  if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
+    const base = nucleo(ts, n.expression)
+    if (base && ts.isIdentifier(base) && ctx.metaCaixas && ctx.metaCaixas.has(base.text)) return true
+  }
+  return ehChamadaDe(ts, n, ctx.metaFuncoes)
 }
 
 /** Acessa `.env` / `['env']` (com ou sem optional chaining) no alvo dado? */
@@ -408,9 +476,17 @@ function analisaEnv(ts, alvo, excecao, modo) {
     const sf = ts.createSourceFile(abs, conteudo, ts.ScriptTarget.Latest, true, scriptKindTs(ts, path.extname(abs)))
     // O fecho de alias é por arquivo: `const runtime = process` num arquivo não
     // vale em outro. `globalThis` primeiro porque o fecho de `process` o consulta.
-    const ctx = { glob: fechoAlias(ts, sf, ehGlobalThis) }
-    ctx.proc = fechoAlias(ts, sf, ehProcess, ctx)
-    ctx.meta = fechoAlias(ts, sf, ehImportMeta, ctx)
+    const ctx = {}
+    const glob = fechoAlias(ts, sf, ehGlobalThis)
+    ctx.glob = glob.aliases
+    const proc = fechoAlias(ts, sf, ehProcess, ctx)
+    ctx.proc = proc.aliases
+    ctx.caixas = proc.caixas
+    ctx.funcoes = proc.funcoes
+    const meta = fechoAlias(ts, sf, ehImportMeta, ctx)
+    ctx.meta = meta.aliases
+    ctx.metaCaixas = meta.caixas
+    ctx.metaFuncoes = meta.funcoes
     const ehAlvo = modo === 'meta' ? ehImportMeta : ehProcess
     if (usaEnvDe(ts, sf, (t, n) => ehAlvo(t, n, ctx))) add('G5', r)
   }

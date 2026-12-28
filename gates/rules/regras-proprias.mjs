@@ -32,7 +32,11 @@ export function regraG11(root) {
   const violacoes = []
   const raizes = ['api/src', 'api/prisma', 'web/src', 'scripts']
   const permitidos = ['api/src/config', 'web/src/config']
-  const extensoes = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.sh', '.prisma']
+  // EXTS_CODIGO é a lista compartilhada com os outros scanners; aqui somam-se
+  // as extensões específicas desta regra (`.sh` dos scripts do ambiente e
+  // `.prisma` do schema/migrations). Derivar da lista comum evita o defeito que
+  // já aconteceu uma vez: a extensão entra num scanner e fica de fora do outro.
+  const extensoes = [...EXTS_CODIGO, '.sh', '.prisma']
   for (const raiz of raizes) {
     for (const abs of varrerArquivos(path.join(root, raiz), extensoes)) {
       const r = rel(root, abs)
