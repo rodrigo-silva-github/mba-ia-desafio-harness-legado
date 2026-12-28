@@ -82,14 +82,16 @@ bash gates/verificar-proprias.sh G13
 
 ## Escopo e extensões das verificações
 
-Cada regra varre **todas** as extensões de código (`.ts`, `.tsx`, `.js`, `.jsx`,
-`.mjs`, `.cjs`) nas pastas que descreve — trocar a extensão do arquivo não é um
+Cada regra varre **todas** as extensões de código (`.ts`, `.tsx`, `.mts`, `.cts`,
+`.js`, `.jsx`, `.mjs`, `.cjs`) nas pastas que descreve — trocar a extensão do arquivo não é um
 jeito de escapar da verificação. Em especial:
 
 - **G5** usa a árvore sintática do TypeScript (`typescript` de `api/node_modules`
   e `web/node_modules`), não regex: pega, na API, `process.env`, `process['env']`,
   `process?.['env']`, `process.env?.X`, `(process as any).env`,
-  `const { env } = process` e `globalThis.process.env`; no front, `import.meta.env`,
+  `const { env } = process`, `globalThis.process.env` e os **aliases** de `process`
+  (`const runtime = process; runtime.env`), com fecho transitivo dentro do arquivo;
+  no front, `import.meta.env`,
   `import.meta['env']` e as combinações de optional chaining. Sem o pacote
   `typescript`, a G5 emite AVISO (o comando falha alto, nunca em silêncio).
 - **G8/G4/G6/G7/G9** (dependency-cruiser) varrem a raiz de `api/` e `web/`, não só

@@ -14,12 +14,14 @@ cd "$ROOT"
 RUN_DIR="${BALCAO_RUN_DIR:-$ROOT/.dev/run}"
 SLUG="$(copy_slug "$ROOT")"
 PROJECT="balcao-$SLUG"
+MARCA="$(copy_marker "$SLUG")"
 
 echo "==> derrubando a copia $PROJECT"
 
-# So mata o processo se a IDENTIDADE do pidfile (PID + inicio) casar com a do
-# processo vivo — ou seja, se for mesmo desta copia. Um PID reutilizado por
-# outro processo aparece como pidfile obsoleto/estrangeiro e e deixado em paz.
+# So mata o processo se o pidfile descrever um processo VIVO DESTA copia: ele
+# tem de carregar o marcador da copia na linha de comando e ter o mesmo inicio
+# gravado. PID reutilizado por outro processo (mesmo iniciado no mesmo segundo)
+# nao tem o marcador, entao e deixado em paz.
 for name in web worker api; do
   pidfile="$RUN_DIR/$name.pid"
   if [ ! -f "$pidfile" ]; then
@@ -27,7 +29,7 @@ for name in web worker api; do
     continue
   fi
   pid="$(pidfile_read "$pidfile" || true)"
-  if pidfile_pertence_a_copia "$pidfile"; then
+  if pidfile_pertence_a_copia "$pidfile" "$MARCA"; then
     echo "    matando $name (pid $pid)"
     kill_tree "$pid"
   elif pid_alive "$pid"; then

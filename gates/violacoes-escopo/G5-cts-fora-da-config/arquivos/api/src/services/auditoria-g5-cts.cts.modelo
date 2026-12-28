@@ -1,0 +1,2 @@
+// Auditoria de escopo (G5): acesso direto ao env num arquivo .cts.
+export const leakedEnv = process.env.OUTSIDE_CONFIG

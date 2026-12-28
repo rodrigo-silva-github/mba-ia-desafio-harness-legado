@@ -23,6 +23,9 @@ mkdir -p "$RUN_DIR" "$LOG_DIR" "$UPLOAD_DIR"
 
 SLUG="$(copy_slug "$ROOT")"
 PROJECT="balcao-$SLUG"
+# Marcador que vai na linha de comando de cada servico desta copia: e o que
+# permite reconhecer os processos como nossos depois (mesmo com PID reutilizado).
+MARCA="$(copy_marker "$SLUG")"
 DB_NAME="balcao"
 DB_USER="balcao"
 DB_PASS="balcao"
@@ -158,9 +161,9 @@ echo "==> carregando a seed (idempotente)"
 
 # --- 6. servicos ----------------------------------------------------------
 echo "==> subindo API, worker e front"
-start_bg "$RUN_DIR" "$LOG_DIR" api    "$ROOT/api" npm run start
-start_bg "$RUN_DIR" "$LOG_DIR" worker "$ROOT/api" npm run worker
-start_bg "$RUN_DIR" "$LOG_DIR" web    "$ROOT/web" npm run dev
+start_bg "$RUN_DIR" "$LOG_DIR" api    "$ROOT/api" "$MARCA" npm run start
+start_bg "$RUN_DIR" "$LOG_DIR" worker "$ROOT/api" "$MARCA" npm run worker
+start_bg "$RUN_DIR" "$LOG_DIR" web    "$ROOT/web" "$MARCA" npm run dev
 
 echo "==> aguardando a API responder em http://localhost:$API_PORT/api/health"
 if ! wait_for_http "$API_PORT" "/api/health" 120; then
@@ -176,7 +179,7 @@ if ! wait_for_http "$WEB_PORT" "/" 120; then
   exit 1
 fi
 
-if ! pidfile_pertence_a_copia "$RUN_DIR/worker.pid"; then
+if ! pidfile_pertence_a_copia "$RUN_DIR/worker.pid" "$MARCA"; then
   echo "ERRO: o worker nao subiu. Ultimas linhas do log:" >&2
   tail -n 40 "$LOG_DIR/worker.log" >&2 || true
   exit 1

@@ -1,0 +1,4 @@
+// Auditoria de escopo (G12): dominio impuro num arquivo .cts.
+import { env } from '../config/env'
+
+export const porta = env.PORT

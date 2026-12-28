@@ -95,3 +95,35 @@ comentário de supressão e sem desligar a regra. O gate pegou o problema antes 
 comportamento desejado.
 
 **Commit:** `8ed47ad` (zerar as violações restantes depois do merge).
+
+---
+
+## 6. Identidade de processo tirada do relógio não identificava processo
+
+**O que aconteceu.** A primeira versão da subida provava que um pidfile era desta cópia comparando o
+PID com a data/hora de início do processo (`ps -o lstart=`). A ideia era que, se o PID fosse
+reciclado, o início mudaria e o pidfile deixaria de casar. Um revisor mostrou que não: o `lstart` tem
+resolução de **um segundo** (e o `starttime` de `/proc`, resolução de um tick), então dois processos
+diferentes nascidos no mesmo segundo recebem a mesma marca. Com a marca coincidindo, um pidfile
+obsoleto apontava para processo alheio e o `down` o matava.
+
+**Por que aconteceu.** Relógio é a fonte de identidade mais óbvia e a pior: a resolução é do sistema,
+não do problema, e nenhum teste do harness forçava a colisão — os casos usavam uma identidade
+deliberadamente diferente da real, que é o cenário fácil.
+
+**O que mudou.** A identidade passou a vir da própria construção: cada serviço agora é lançado com o
+marcador da cópia na linha de comando (`BALCAO_COPIA=<slug>`, visível no `ps -o command=`), e o
+pidfile só é considerado desta cópia se o processo vivo carregar esse marcador — o `lstart` virou
+conferência secundária. O slug é único por cópia e não depende de relógio, então o caso de dois
+processos no mesmo segundo deixou de existir. O `scripts/testes-pidfile.sh` ganhou o caso (d), que
+grava a identidade de início **verdadeira** de um processo alheio para provar que é o marcador, e não
+o relógio, que decide.
+
+**Segundo tropeço, no mesmo dia.** A primeira versão do marcador usava
+`sh -c "BALCAO_COPIA=<slug> npm run start"`. O `dash` mantém o marcador no argv, mas o `bash` faz
+`exec` do último comando e o argv passa a ser o do `npm` — o marcador sumia, e a proteção dependia de
+qual shell é o `/bin/sh` do sistema. O `scripts/servico.sh` resolve: ele sobe o comando como filho e
+espera, sem `exec`, então o argv do processo é sempre
+`servico.sh BALCAO_COPIA=<slug> npm run start`. O caso (b) do teste pegou exatamente isso.
+
+**Commit:** `704b68d` (identidade por marcador da cópia).
