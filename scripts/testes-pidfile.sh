@@ -2,19 +2,30 @@
 # Testes dos pidfiles do Balcao.
 #
 # Prova que `up` e `down` distinguem um processo DESTA copia de um PID
-# reutilizado por outro processo. A distincao vem da identidade de inicio do
-# processo (`ps -o lstart=`), gravada no pidfile junto ao PID por lib.sh.
+# reutilizado por outro processo. A distincao tem DUAS marcas:
+#
+#   1. o marcador da copia (`BALCAO_COPIA=<slug>`), que o start_bg injeta na
+#      linha de comando de cada servico — nao depende de relogio;
+#   2. o inicio do processo (`ps -o lstart=`), gravado no pidfile junto ao PID.
+#
+# O caso (d) cobre o furo que o inicio SOZINHO deixava: o `lstart` tem resolucao
+# de um segundo, entao dois processos diferentes iniciados no mesmo segundo
+# produzem a mesma marca de inicio. Um pidfile com a identidade verdadeira ainda
+# pode, por isso, apontar para processo alheio — quem decide e o marcador.
 #
 # Como rodar (nao precisa de rede nem de Docker; roda em poucos segundos):
 #
 #   bash scripts/testes-pidfile.sh
 #
 # Casos:
-#   (a) pidfile estrangeiro (PID vivo de outro processo, identidade diferente)
-#       NAO e morto pelo down.sh e o arquivo e tratado como obsoleto (removido);
-#   (b) pidfile com a identidade correta de um processo vivo e morto pelo down.sh;
+#   (a) pidfile estrangeiro (identidade de inicio falsa) NAO e morto pelo down.sh
+#       e o arquivo e tratado como obsoleto (removido);
+#   (b) pidfile de processo DESTA copia (com o marcador na linha de comando) e
+#       morto pelo down.sh;
 #   (c) o start_bg (o mesmo que o up.sh usa) NAO considera "ja no ar" um pidfile
-#       estrangeiro, e so diz "ja no ar" quando a identidade confere.
+#       estrangeiro, e so diz "ja no ar" quando o processo carrega o marcador;
+#   (d) COLISAO de inicio: processo vivo SEM o marcador, com o pidfile gravando a
+#       identidade de inicio VERDADEIRA dele, NAO e tratado como desta copia.
 #
 # Sai com codigo != 0 se qualquer caso falhar.
 set -uo pipefail
@@ -36,6 +47,10 @@ mkdir -p "$TMP/bin"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/docker"
 chmod +x "$TMP/bin/docker"
 
+# Marcador desta "copia" de teste: precisa ser o mesmo que o up.sh/down.sh
+# derivam da raiz do repositorio, senao o down recusa o pidfile (como deve).
+RAIZ="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+MARCA="$(copy_marker "$(copy_slug "$RAIZ")")"
 # Inicio "impossivel": finge um PID reutilizado por outro processo, cuja data de
 # inicio nunca bate com a do processo vivo.
 IDENTIDADE_FALSA='Thu Jan  1 00:00:00 1970'
@@ -63,7 +78,7 @@ if [ "$(pidfile_start_time "$RUN_DIR/api.pid")" != "$(pid_start_time "$ESTRANHO"
 else
   falha "identidade gravada igual a real; cenario invalido"
 fi
-if ! pidfile_pertence_a_copia "$RUN_DIR/api.pid"; then
+if ! pidfile_pertence_a_copia "$RUN_DIR/api.pid" "$MARCA"; then
   ok "pidfile_pertence_a_copia => nao (tratado como obsoleto/estrangeiro)"
 else
   falha "pidfile estrangeiro foi reconhecido como desta copia"
@@ -86,12 +101,17 @@ kill -9 "$ESTRANHO" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 titulo "(b) pidfile com identidade correta e morto pelo down.sh"
-sleep 120 &
+bash "$SCRIPT_DIR/servico.sh" "$MARCA" sleep 120 &
 PROPRIO=$!
 disown "$PROPRIO" 2>/dev/null || true
 pidfile_write "$RUN_DIR/api.pid" "$PROPRIO"
 
-if pidfile_pertence_a_copia "$RUN_DIR/api.pid"; then
+if pid_tem_marcador "$PROPRIO" "$MARCA"; then
+  ok "processo carrega o marcador da copia na linha de comando"
+else
+  falha "processo proprio nao carrega o marcador; cenario invalido"
+fi
+if pidfile_pertence_a_copia "$RUN_DIR/api.pid" "$MARCA"; then
   ok "pidfile reconhecido como desta copia"
 else
   falha "pidfile com identidade correta NAO foi reconhecido"
@@ -115,7 +135,7 @@ ESTRANHO2=$!
 disown "$ESTRANHO2" 2>/dev/null || true
 printf '%s\n%s\n' "$ESTRANHO2" "$IDENTIDADE_FALSA" > "$RUN_DIR/api.pid"
 
-saida_c1="$(start_bg "$RUN_DIR" "$LOG_DIR" api "$TMP" sleep 120 2>&1 || true)"
+saida_c1="$(start_bg "$RUN_DIR" "$LOG_DIR" api "$TMP" "$MARCA" sleep 120 2>&1 || true)"
 printf '%s\n' "$saida_c1" | recuo
 if printf '%s\n' "$saida_c1" | grep -q "iniciado"; then
   ok "start_bg subiu processo novo (nao tratou o pidfile estrangeiro como ja no ar)"
@@ -130,12 +150,12 @@ fi
 NOVO="$(pidfile_read "$RUN_DIR/api.pid" || true)"
 if [ -n "$NOVO" ]; then kill -9 "$NOVO" 2>/dev/null || true; fi
 
-# O contrario tambem vale: identidade correta => "ja no ar", sem subir de novo.
-sleep 120 &
+# O contrario tambem vale: processo com o marcador => "ja no ar", sem subir de novo.
+bash "$SCRIPT_DIR/servico.sh" "$MARCA" sleep 120 &
 PROPRIO2=$!
 disown "$PROPRIO2" 2>/dev/null || true
 pidfile_write "$RUN_DIR/api.pid" "$PROPRIO2"
-saida_c2="$(start_bg "$RUN_DIR" "$LOG_DIR" api "$TMP" sleep 120 2>&1 || true)"
+saida_c2="$(start_bg "$RUN_DIR" "$LOG_DIR" api "$TMP" "$MARCA" sleep 120 2>&1 || true)"
 printf '%s\n' "$saida_c2" | recuo
 if printf '%s\n' "$saida_c2" | grep -q "ja no ar"; then
   ok "start_bg reconhece como 'ja no ar' um pidfile desta copia"
@@ -149,6 +169,42 @@ else
 fi
 kill -9 "$PROPRIO2" 2>/dev/null || true
 kill -9 "$ESTRANHO2" 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
+titulo "(d) COLISAO de inicio: identidade verdadeira, processo alheio sem marcador"
+rm -f "$RUN_DIR/api.pid"
+sleep 120 &
+COLIDE=$!
+disown "$COLIDE" 2>/dev/null || true
+# Grava a identidade de inicio VERDADEIRA do processo alheio: e o que acontece
+# quando outro processo nasce no mesmo segundo que o nosso (mesma marca para o
+# `ps -o lstart=`), ou quando o PID e reciclado dentro desse segundo.
+pidfile_write "$RUN_DIR/api.pid" "$COLIDE"
+
+if [ "$(pid_start_time "$COLIDE")" = "$(pidfile_start_time "$RUN_DIR/api.pid")" ]; then
+  ok "identidade de inicio CONFERE com a do processo alheio (o furo do lstart sozinho)"
+else
+  falha "identidade de inicio nao confere; cenario invalido"
+fi
+if pid_tem_marcador "$COLIDE" "$MARCA"; then
+  falha "processo alheio carrega o marcador; cenario invalido"
+else
+  ok "processo alheio NAO carrega o marcador da copia"
+fi
+if pidfile_pertence_a_copia "$RUN_DIR/api.pid" "$MARCA"; then
+  falha "pidfile foi tratado como desta copia so pela identidade de inicio"
+else
+  ok "pidfile_pertence_a_copia => nao (marcador decide, nao o relogio)"
+fi
+
+saida_d="$(rodar_down 2>&1 || true)"
+printf '%s\n' "$saida_d" | recuo
+if vivo "$COLIDE"; then
+  ok "processo alheio sobreviveu ao down.sh (pid $COLIDE)"
+else
+  falha "down.sh MATOU um processo alheio com identidade de inicio coincidente (pid $COLIDE)"
+fi
+kill -9 "$COLIDE" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 printf '\n========================================\n'

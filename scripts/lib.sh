@@ -8,6 +8,11 @@
 
 # --- caminhos -------------------------------------------------------------
 
+# Pasta deste arquivo (scripts/), resolvida no momento em que ele e carregado.
+# Serve para achar os scripts irmaos (ex.: servico.sh) sem depender do diretorio
+# de trabalho de quem chamou.
+BALCAO_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
 # Raiz do repositorio: uma pasta acima deste arquivo (scripts/).
 repo_root() {
   local here
@@ -71,12 +76,43 @@ pick_free_port() {
 #
 # Um PID sozinho nao identifica um processo: se o processo original morre, o
 # sistema pode reutilizar o PID para outro processo (inclusive de outra copia do
-# Balcao). Por isso o pidfile guarda, alem do PID, a data/hora de inicio do
-# processo (`ps -o lstart=`) — a "impressao digital" de inicio. Se o PID for
-# reutilizado, o inicio muda e o pidfile deixa de casa com o processo.
+# Balcao). Duas marcas juntas resolvem isso:
+#
+#   1. o marcador da copia (`BALCAO_COPIA=<slug>`), que a subida injeta na linha
+#      de comando de cada servico — e o discriminante FORTE, porque o slug e
+#      unico por copia e nao depende de relogio;
+#   2. o inicio do processo, normalizado (`ps -o lstart=`) — conferencia extra.
+#
+# Por que nao bastava o inicio sozinho: o `lstart` tem resolucao de UM SEGUNDO
+# (e o starttime de /proc, resolucao de tick). Dois processos diferentes
+# iniciados no mesmo segundo — ou no mesmo tick — produzem a mesma marca. Sem o
+# marcador, um PID reutilizado por outro processo iniciado nesse intervalo
+# passaria pela checagem. Com o marcador, nao passa: um processo alheio nao tem
+# o slug desta copia na linha de comando.
 
 pid_alive() {
   [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null
+}
+
+# Marcador que identifica esta copia na linha de comando dos servicos.
+# Uso: copy_marker <slug>
+copy_marker() {
+  printf 'BALCAO_COPIA=%s' "${1:-}"
+}
+
+# 0 se o processo <pid> carrega o marcador na linha de comando. E o que separa
+# "processo desta copia" de "PID reutilizado por qualquer outro processo".
+# Uso: pid_tem_marcador <pid> <marcador>
+pid_tem_marcador() {
+  local pid="${1:-}" marca="${2:-}" cmd
+  [ -n "$pid" ] && [ -n "$marca" ] || return 1
+  pid_alive "$pid" || return 1
+  cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+  [ -n "$cmd" ] || return 1
+  case "$cmd" in
+    *"$marca"*) return 0 ;;
+  esac
+  return 1
 }
 
 # Imprime a data/hora de inicio do processo, normalizada (espacos colapsados e
@@ -123,15 +159,19 @@ pidfile_start_time() {
   printf '%s' "$inicio"
 }
 
-# 0 somente se o pidfile aponta para um processo VIVO cuja identidade de inicio
-# bate com a gravada — ou seja, e um processo desta copia e nao um PID
-# reutilizado por outro processo. Compara com [ "$a" = "$b" ] (sem word
-# splitting, porque o inicio tem espacos). Uso: pidfile_pertence_a_copia <arquivo>
+# 0 somente se o pidfile aponta para um processo VIVO desta copia: o processo
+# tem de carregar o marcador da copia na linha de comando (quando o marcador e
+# dado) E ter o mesmo inicio gravado no pidfile. Compara com [ "$a" = "$b" ]
+# (sem word splitting, porque o inicio tem espacos).
+# Uso: pidfile_pertence_a_copia <arquivo> [marcador]
 pidfile_pertence_a_copia() {
-  local file="${1:-}" pid gravado atual
+  local file="${1:-}" marca="${2:-}" pid gravado atual
   pid="$(pidfile_read "$file" || true)"
   [ -n "$pid" ] || return 1
   pid_alive "$pid" || return 1
+  if [ -n "$marca" ]; then
+    pid_tem_marcador "$pid" "$marca" || return 1
+  fi
   gravado="$(pidfile_start_time "$file" || true)"
   [ -n "$gravado" ] || return 1
   atual="$(pid_start_time "$pid" || true)"
@@ -139,14 +179,22 @@ pidfile_pertence_a_copia() {
 }
 
 # Sobe um processo em background com nohup, gravando o pidfile (PID + inicio) e o
-# log. Idempotente por IDENTIDADE: se o pidfile descrever um processo vivo desta
-# copia, nao sobe de novo; se for um pidfile obsoleto/estrangeiro (PID
-# reutilizado), avisa e substitui. Uso:
-#   start_bg <run_dir> <log_dir> <nome> <workdir> <cmd...>
+# log, com o marcador da copia injetado na linha de comando. Idempotente por
+# IDENTIDADE: so considera no ar um processo vivo que carregue o marcador desta
+# copia E cujo inicio bata com o gravado; pidfile obsoleto/estrangeiro (PID
+# reutilizado) avisa e e substituido. Uso:
+#   start_bg <run_dir> <log_dir> <nome> <workdir> <marcador> <cmd...>
+#
+# O processo lancado e o scripts/servico.sh com o marcador na frente do comando:
+# o marcador fica visivel no `ps -o command=` do processo, que e o que permite
+# reconhece-lo depois mesmo se o PID for reutilizado por outro processo. O
+# wrapper NAO faz exec de proposito — com exec, o argv passaria a ser o do
+# comando e o marcador se perderia.
 start_bg() {
-  local run_dir="${1:-}" log_dir="${2:-}" name="${3:-}" workdir="${4:-}"; shift 4
+  local run_dir="${1:-}" log_dir="${2:-}" name="${3:-}" workdir="${4:-}" marca="${5:-}"; shift 5
   local pidfile="$run_dir/$name.pid" logfile="$log_dir/$name.log" pid
-  if pidfile_pertence_a_copia "$pidfile"; then
+  local wrapper="$BALCAO_LIB_DIR/servico.sh"
+  if pidfile_pertence_a_copia "$pidfile" "$marca"; then
     echo "    $name: ja no ar (pid $(pidfile_read "$pidfile"))"
     return 0
   fi
@@ -154,7 +202,7 @@ start_bg() {
     echo "    $name: pidfile obsoleto/estrangeiro (pid $(pidfile_read "$pidfile" || echo '?')), substituindo"
   fi
   mkdir -p "$run_dir" "$log_dir"
-  ( cd "$workdir" || exit 1; nohup "$@" >"$logfile" 2>&1 & echo $! >"$pidfile" )
+  ( cd "$workdir" || exit 1; nohup bash "$wrapper" "$marca" "$@" >"$logfile" 2>&1 & echo $! >"$pidfile" )
   pid="$(cat "$pidfile")"
   pidfile_write "$pidfile" "$pid"
   echo "    $name: iniciado (pid $pid)"
