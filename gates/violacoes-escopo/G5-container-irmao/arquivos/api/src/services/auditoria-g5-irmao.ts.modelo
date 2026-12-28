@@ -1,0 +1,6 @@
+// Auditoria de escopo (G5): container que guarda o alvo E uma propriedade irma.
+// `wrapped.fonte` chega ao alvo (e' acesso ao ambiente); `wrapped.config.env`
+// NAO chega (e' o `.env` de outro objeto) — esse par esta' no controle/, para o
+// gate nao trocar o falso negativo por falso positivo.
+const wrapped = { fonte: process, config: { env: 'modo-local' } }
+export const leakedEnv = wrapped.fonte.env.NODE_ENV

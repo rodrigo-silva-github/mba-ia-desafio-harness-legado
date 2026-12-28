@@ -288,10 +288,16 @@ function ehIdentificadorEm(ts, node, nomes) {
   return !!n && ts.isIdentifier(n) && nomes.has(n.text)
 }
 
-/** `const x = ...` ou `x = ...` -> par { nome, valor } quando a forma casa. */
+/** `const x = ...`, `x = ...`, parâmetro com valor padrão (`x = ...`) ou `function x() {}`. */
 function parDeLigacao(ts, node) {
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
     return { nome: node.name.text, valor: node.initializer }
+  }
+  if (ts.isParameter(node) && ts.isIdentifier(node.name) && node.initializer) {
+    return { nome: node.name.text, valor: node.initializer }
+  }
+  if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+    return { nome: node.name.text, valor: node }
   }
   if (
     ts.isBinaryExpression(node) &&
@@ -303,44 +309,147 @@ function parDeLigacao(ts, node) {
   return null
 }
 
-/** Literal de array/objeto que contém o alvo (ou um alias dele), em qualquer profundidade. */
-function contemAlvo(ts, node, aceita) {
+/** Limites do fecho: profundidade de um literal e rodadas do ponto fixo. */
+const PROFUNDIDADE_MAX = 8
+const RODADAS_MAX = 25
+
+/** Índice numérico de um literal (`[0]`). */
+function indiceNumerico(ts, node) {
   const n = nucleo(ts, node)
-  if (!n) return false
-  if (ts.isArrayLiteralExpression(n)) {
-    return n.elements.some((el) => aceita(el) || contemAlvo(ts, el, aceita))
-  }
-  if (ts.isObjectLiteralExpression(n)) {
-    return n.properties.some(
-      (p) => ts.isPropertyAssignment(p) && (aceita(p.initializer) || contemAlvo(ts, p.initializer, aceita))
-    )
-  }
-  return false
+  return n && ts.isNumericLiteral(n) ? n.text : null
 }
 
 /**
- * A RAIZ da cadeia de acesso pertence a um container conhecido?
- * `wrapped.nested[0]` -> raiz `wrapped`; `wrapped` -> `wrapped`. Sem isso,
- * `const wrapped = { nested: [process] }; wrapped.nested[0].env` escapava —
- * o container estava marcado, mas a leitura vinha por um caminho composto.
- * (O caso é conservador de propósito: se o literal contém o alvo em algum
- * lugar, ler `.env` a partir dele é acesso ao ambiente.)
+ * Decompõe uma cadeia de acesso em raiz + caminho de chaves literais:
+ * `wrapped.nested[0]` -> raiz `wrapped`, caminho `['.nested', '[0]']`.
+ * Devolve `null` quando alguma chave é dinâmica (`x[chave]`) — forma que fica
+ * fora do scanner, por limite declarado.
  */
-function raizEmCaixas(ts, node, caixas) {
-  if (!caixas) return false
+function caminhoDeAcesso(ts, node) {
+  const chaves = []
   let n = nucleo(ts, node)
   while (n && (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n))) {
+    let chave = null
+    if (ts.isPropertyAccessExpression(n)) {
+      chave = `.${n.name.text}`
+    } else {
+      const lit = textoLiteral(ts, n.argumentExpression)
+      const num = lit == null ? indiceNumerico(ts, n.argumentExpression) : null
+      chave = lit != null ? `.${lit}` : num != null ? `[${num}]` : null
+    }
+    if (chave == null) return null
+    chaves.unshift(chave)
     n = nucleo(ts, n.expression)
   }
-  return !!n && ts.isIdentifier(n) && caixas.has(n.text)
+  return n ? { raiz: n, caminho: chaves } : null
 }
 
-/** Função que devolve o alvo: `() => process` ou `function () { return process }`. */
-function devolveAlvo(ts, node, aceita) {
+/** Nome de uma propriedade de objeto literal (`p`, `'p'`, `[0]`). */
+function nomeDePropriedade(ts, nome) {
+  const n = nucleo(ts, nome)
+  if (!n) return null
+  if (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNumericLiteral(n)) return n.text
+  if (ts.isComputedPropertyName(n)) return textoLiteral(ts, n.expression)
+  return null
+}
+
+/** Caminhos herdados quando o nó é um container conhecido (ou chamada de função que devolve um). */
+function caminhosDeContainerConhecido(ts, node, caixas, funcoesCaixa) {
   const n = nucleo(ts, node)
-  if (!n || !(ts.isArrowFunction(n) || ts.isFunctionExpression(n))) return false
-  if (!ts.isBlock(n.body)) return aceita(n.body)
-  return n.body.statements.some((s) => ts.isReturnStatement(s) && s.expression && aceita(s.expression))
+  if (!n) return null
+  if (ts.isIdentifier(n)) return (caixas && caixas.get(n.text)) || null
+  if (ts.isCallExpression(n) && n.arguments.length === 0) {
+    const f = nucleo(ts, n.expression)
+    if (f && ts.isIdentifier(f)) return (funcoesCaixa && funcoesCaixa.get(f.text)) || null
+  }
+  return null
+}
+
+/**
+ * O nó é um CAMINHO até o alvo dentro de um container conhecido?
+ * `wrapped.nested[0]` -> sim (o alvo está exatamente ali). `wrapped.config` ->
+ * não, mesmo que o mesmo literal guarde o alvo em outra propriedade: marcar só
+ * a RAIZ do container acusava o `.env` de uma propriedade irmã
+ * (`{ fonte: process, config: { env: 'modo-local' } }; wrapped.config.env`).
+ */
+function ehCaminhoAteAlvo(ts, node, caixas, funcoesCaixa) {
+  if (!caixas && !funcoesCaixa) return false
+  const c = caminhoDeAcesso(ts, node)
+  if (!c || !c.raiz) return false
+  const chave = c.caminho.join('')
+  const origens = []
+  if (ts.isIdentifier(c.raiz)) origens.push([c.raiz.text, caixas])
+  else if (ts.isCallExpression(c.raiz) && c.raiz.arguments.length === 0) {
+    const f = nucleo(ts, c.raiz.expression)
+    if (f && ts.isIdentifier(f)) origens.push([f.text, funcoesCaixa])
+  }
+  return origens.some(([nome, mapa]) => !!mapa && !!mapa.get(nome) && mapa.get(nome).has(chave))
+}
+
+/**
+ * Caminhos (relativos) do valor de um nó até o alvo: `''` quando o próprio nó é
+ * o alvo; `.nested[0]` quando o alvo está dentro de um literal; e os caminhos
+ * herdados quando o nó é um container já conhecido do fecho.
+ *
+ * Registrar ONDE o alvo está dentro do literal (em vez de só marcar que ele o
+ * contém) é o que permite acusar o acesso de verdade sem acusar o `.env` de uma
+ * propriedade irmã. O percurso cobre array, objeto, propriedade abreviada
+ * (`{ fonte }`), spread (`{ ...{ nested: [process] } }`) e aninhamento em
+ * qualquer profundidade.
+ */
+function caminhosAteAlvo(ts, node, aceita, caixas, funcoesCaixa, profundidade = 0) {
+  const n = nucleo(ts, node)
+  if (!n || profundidade > PROFUNDIDADE_MAX) return null
+  if (aceita(n)) return new Set([''])
+  const herdados = caminhosDeContainerConhecido(ts, n, caixas, funcoesCaixa)
+  if (herdados) return new Set(herdados)
+  const saida = new Set()
+  const somar = (prefixo, sub) => {
+    if (sub) for (const p of sub) saida.add(`${prefixo}${p}`)
+  }
+  if (ts.isArrayLiteralExpression(n)) {
+    n.elements.forEach((el, i) => {
+      somar(`[${i}]`, caminhosAteAlvo(ts, el, aceita, caixas, funcoesCaixa, profundidade + 1))
+    })
+  } else if (ts.isObjectLiteralExpression(n)) {
+    for (const p of n.properties) {
+      if (ts.isPropertyAssignment(p)) {
+        const nome = nomeDePropriedade(ts, p.name)
+        if (nome == null) continue
+        somar(`.${nome}`, caminhosAteAlvo(ts, p.initializer, aceita, caixas, funcoesCaixa, profundidade + 1))
+      } else if (ts.isShorthandPropertyAssignment(p)) {
+        somar(`.${p.name.text}`, caminhosAteAlvo(ts, p.name, aceita, caixas, funcoesCaixa, profundidade + 1))
+      } else if (ts.isSpreadAssignment(p)) {
+        // espalhar achata o container: os caminhos de dentro valem no destino
+        somar('', caminhosAteAlvo(ts, p.expression, aceita, caixas, funcoesCaixa, profundidade + 1))
+      }
+    }
+  }
+  return saida.size > 0 ? saida : null
+}
+
+/**
+ * Função que devolve o alvo (`() => process`, `function () { return process }`)
+ * ou um container dele (`() => ({ nested: [process] })`). O retorno é percorrido
+ * como qualquer outro valor: `devolveAlvo` aceitava só o alvo direto, então
+ * `const criar = () => ({ nested: [process] }); criar().nested[0].env` escapava.
+ */
+function retornoDe(ts, node, aceita, caixas, funcoesCaixa) {
+  const n = nucleo(ts, node)
+  if (!n || !n.body || !(ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n))) {
+    return null
+  }
+  const corpos = ts.isBlock(n.body)
+    ? n.body.statements.filter((s) => ts.isReturnStatement(s) && s.expression).map((s) => s.expression)
+    : [n.body]
+  const caminhos = new Set()
+  for (const c of corpos) {
+    const sub = caminhosAteAlvo(ts, c, aceita, caixas, funcoesCaixa, 1)
+    if (sub) for (const p of sub) caminhos.add(p)
+  }
+  if (caminhos.size === 0) return null
+  if (caminhos.has('')) return { alvo: true, caminhos: null }
+  return { alvo: false, caminhos }
 }
 
 /** Chamada de uma função que devolve o alvo: `pega()`. */
@@ -352,39 +461,68 @@ function ehChamadaDe(ts, node, funcoes) {
 }
 
 /**
- * Fecho transitivo dos nomes ligados ao alvo DENTRO deste arquivo, em três
+ * Fecho transitivo dos nomes ligados ao alvo DENTRO deste arquivo, em quatro
  * formas — todas repetidas até parar de crescer, então cadeias de qualquer
  * tamanho caem:
  *
  *   - alias direto: `const runtime = process`, `runtime = process`;
- *   - container: `const embalado = [process]` ou `{ p: process }`, lido depois
- *     como `embalado[0].env` / `embalado.p.env`;
- *   - função que devolve o alvo: `const pega = () => process`, chamada `pega()`.
+ *   - container: `const embalado = [process]` ou `{ p: process }`, com o
+ *     CAMINHO de cada alvo dentro do literal (`embalado[0]`, `sacola.p`), lido
+ *     depois como `embalado[0].env` / `sacola.p.env`;
+ *   - função que devolve o alvo: `const pega = () => process`, chamada `pega()`;
+ *   - função que devolve um container do alvo: `const criar = () =>
+ *     ({ nested: [process] })`, chamada `criar().nested[0]`.
  *
  * Alias só valem no arquivo em que foram escritos.
  */
 function fechoAlias(ts, sourceFile, ehBase, ctx = {}) {
-  const saida = { aliases: new Set(), caixas: new Set(), funcoes: new Set() }
+  const saida = { aliases: new Set(), caixas: new Map(), funcoes: new Set(), funcoesCaixa: new Map() }
   const aceita = (node) =>
     ehBase(ts, node, ctx) ||
     ehIdentificadorEm(ts, node, saida.aliases) ||
-    raizEmCaixas(ts, node, saida.caixas) ||
+    ehCaminhoAteAlvo(ts, node, saida.caixas, saida.funcoesCaixa) ||
     ehChamadaDe(ts, node, saida.funcoes)
   let mudou = true
-  while (mudou) {
+  let rodada = 0
+  while (mudou && rodada < RODADAS_MAX) {
+    rodada += 1
     mudou = false
-    const marcar = (conjunto, nome) => {
+    const marcarNome = (conjunto, nome) => {
       if (!conjunto.has(nome)) {
         conjunto.add(nome)
         mudou = true
       }
     }
+    const marcarCaminhos = (mapa, nome, caminhos) => {
+      const atual = mapa.get(nome)
+      if (!atual) {
+        mapa.set(nome, new Set(caminhos))
+        mudou = true
+        return
+      }
+      for (const p of caminhos) {
+        if (!atual.has(p)) {
+          atual.add(p)
+          mudou = true
+        }
+      }
+    }
     const visitar = (node) => {
       const par = parDeLigacao(ts, node)
       if (par) {
-        if (contemAlvo(ts, par.valor, aceita)) marcar(saida.caixas, par.nome)
-        else if (devolveAlvo(ts, par.valor, aceita)) marcar(saida.funcoes, par.nome)
-        else if (aceita(par.valor)) marcar(saida.aliases, par.nome)
+        const valor = nucleo(ts, par.valor)
+        if (aceita(valor)) {
+          marcarNome(saida.aliases, par.nome)
+        } else {
+          const caminhos = caminhosAteAlvo(ts, valor, aceita, saida.caixas, saida.funcoesCaixa)
+          if (caminhos) {
+            marcarCaminhos(saida.caixas, par.nome, caminhos)
+          } else {
+            const ret = retornoDe(ts, valor, aceita, saida.caixas, saida.funcoesCaixa)
+            if (ret && ret.alvo) marcarNome(saida.funcoes, par.nome)
+            else if (ret) marcarCaminhos(saida.funcoesCaixa, par.nome, ret.caminhos)
+          }
+        }
       }
       ts.forEachChild(node, visitar)
     }
@@ -411,13 +549,12 @@ function ehProcess(ts, node, ctx = {}) {
   if (!n) return false
   if (ts.isIdentifier(n)) {
     return (
-      n.text === 'process' || (ctx.proc ? ctx.proc.has(n.text) : false) || raizEmCaixas(ts, n, ctx.caixas)
+      n.text === 'process' ||
+      (ctx.proc ? ctx.proc.has(n.text) : false) ||
+      ehCaminhoAteAlvo(ts, n, ctx.caixas, ctx.funcoesCaixa)
     )
   }
-  if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
-    // `embalado[0]`, `embalado.p`, `embalado.nested[0]` — a raiz e' o container.
-    if (raizEmCaixas(ts, n, ctx.caixas)) return true
-  }
+  if (ehCaminhoAteAlvo(ts, n, ctx.caixas, ctx.funcoesCaixa)) return true
   if (ehChamadaDe(ts, n, ctx.funcoes)) return true
   if (ts.isPropertyAccessExpression(n) && n.name.text === 'process') return ehGlobalThis(ts, n.expression, ctx)
   if (ts.isElementAccessExpression(n) && textoLiteral(ts, n.argumentExpression) === 'process') {
@@ -437,11 +574,11 @@ function ehImportMeta(ts, node, ctx = {}) {
     return n.keywordToken === ts.SyntaxKind.ImportKeyword && n.name.text === 'meta'
   }
   if (ts.isIdentifier(n)) {
-    return (ctx.meta ? ctx.meta.has(n.text) : false) || raizEmCaixas(ts, n, ctx.metaCaixas)
+    return (
+      (ctx.meta ? ctx.meta.has(n.text) : false) || ehCaminhoAteAlvo(ts, n, ctx.metaCaixas, ctx.metaFuncoesCaixa)
+    )
   }
-  if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
-    if (raizEmCaixas(ts, n, ctx.metaCaixas)) return true
-  }
+  if (ehCaminhoAteAlvo(ts, n, ctx.metaCaixas, ctx.metaFuncoesCaixa)) return true
   return ehChamadaDe(ts, n, ctx.metaFuncoes)
 }
 
@@ -499,10 +636,12 @@ function analisaEnv(ts, alvo, excecao, modo) {
     ctx.proc = proc.aliases
     ctx.caixas = proc.caixas
     ctx.funcoes = proc.funcoes
+    ctx.funcoesCaixa = proc.funcoesCaixa
     const meta = fechoAlias(ts, sf, ehImportMeta, ctx)
     ctx.meta = meta.aliases
     ctx.metaCaixas = meta.caixas
     ctx.metaFuncoes = meta.funcoes
+    ctx.metaFuncoesCaixa = meta.funcoesCaixa
     const ehAlvo = modo === 'meta' ? ehImportMeta : ehProcess
     if (usaEnvDe(ts, sf, (t, n) => ehAlvo(t, n, ctx))) add('G5', r)
   }

@@ -1,0 +1,5 @@
+// CONTROLE NEGATIVO (G5): o mesmo container do caso, lendo o `.env` da
+// propriedade IRMA. Nao e' acesso a `process.env` e o gate NAO pode acusar
+// este arquivo — se acusar, a regra voltou a marcar pela raiz do container.
+const wrapped = { fonte: process, config: { env: 'modo-local' } }
+export const modoLocal = wrapped.config.env

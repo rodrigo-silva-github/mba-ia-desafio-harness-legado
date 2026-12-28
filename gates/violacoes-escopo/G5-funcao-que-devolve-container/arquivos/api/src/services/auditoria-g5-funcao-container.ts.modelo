@@ -1,0 +1,5 @@
+// Auditoria de escopo (G5): funcao que devolve um CONTAINER do alvo.
+// `const criar = () => ({ nested: [process] })` nao pode esconder o acesso a
+// `criar().nested[0].env` — o retorno e' percorrido como qualquer outro valor.
+const criar = () => ({ nested: [process] })
+export const leakedEnv = criar().nested[0].env.NODE_ENV

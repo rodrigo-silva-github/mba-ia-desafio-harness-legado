@@ -1,0 +1,7 @@
+// Auditoria de escopo (G5): DECLARACAO de funcao que devolve o alvo.
+// `function pega() { return process }` e' o mesmo que `const pega = () =>
+// process`; so a forma de ligacao do nome muda.
+function pega() {
+  return process
+}
+export const leakedEnv = pega().env.NODE_ENV

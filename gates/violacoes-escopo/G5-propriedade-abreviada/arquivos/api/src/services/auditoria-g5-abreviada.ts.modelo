@@ -1,0 +1,6 @@
+// Auditoria de escopo (G5): propriedade ABREVIADA de objeto literal.
+// `{ fonte }` e' o mesmo que `{ fonte: fonte }`: o container nao pode esconder
+// o alvo so porque a propriedade entrou por atalho.
+const fonte = process
+const wrapped = { fonte }
+export const leakedEnv = wrapped.fonte.env.NODE_ENV
