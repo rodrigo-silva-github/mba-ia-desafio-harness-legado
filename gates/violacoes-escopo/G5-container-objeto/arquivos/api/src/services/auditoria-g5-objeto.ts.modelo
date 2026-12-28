@@ -1,0 +1,4 @@
+// Auditoria de escopo (G5): o alvo como valor de um objeto literal.
+// `const sacola = { p: process }` nao pode esconder o acesso a `sacola.p.env`.
+const sacola = { p: process }
+export const leakedEnv = sacola.p.env.NODE_ENV

@@ -1,0 +1,4 @@
+// Auditoria de escopo (G11): endereco fixo num arquivo .cts.
+// A extensao tem de ser varrida como qualquer outra — a lista de extensoes e
+// unica (EXTS_CODIGO), justamente para nao voltar a divergir.
+export const URL_DA_API = 'http://localhost:4000'

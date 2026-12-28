@@ -1,0 +1,4 @@
+// Auditoria de escopo (G5): funcao que devolve o alvo.
+// `const pega = () => process` nao pode esconder o acesso a `pega().env`.
+const pega = () => process
+export const leakedEnv = pega().env.NODE_ENV

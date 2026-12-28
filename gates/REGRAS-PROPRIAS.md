@@ -89,11 +89,15 @@ jeito de escapar da verificação. Em especial:
 - **G5** usa a árvore sintática do TypeScript (`typescript` de `api/node_modules`
   e `web/node_modules`), não regex: pega, na API, `process.env`, `process['env']`,
   `process?.['env']`, `process.env?.X`, `(process as any).env`,
-  `const { env } = process`, `globalThis.process.env` e os **aliases** de `process`
-  (`const runtime = process; runtime.env`), com fecho transitivo dentro do arquivo;
-  no front, `import.meta.env`,
+  `const { env } = process`, `globalThis.process.env`, os **aliases** de `process`
+  (`const runtime = process; runtime.env`), os **containers literais**
+  (`const e = [process]; e[0].env`, `const o = { p: process }; o.p.env`) e as **funções que
+  devolvem o alvo** (`const pega = () => process; pega().env`) — os três com fecho transitivo
+  dentro do arquivo, repetido até parar de crescer; no front, `import.meta.env`,
   `import.meta['env']` e as combinações de optional chaining. Sem o pacote
   `typescript`, a G5 emite AVISO (o comando falha alto, nunca em silêncio).
+  Fica **fora**, por limite declarado: fluxo entre funções (`f(process)`), chave
+  dinâmica (`x[chave]`) e mutação de variável de outro escopo.
 - **G8/G4/G6/G7/G9** (dependency-cruiser) varrem a raiz de `api/` e `web/`, não só
   `src/`: qualquer arquivo de `web/` que importe `api/` é barrado.
 - **G10** (knip) cobre `api/src` e `web/src` inteiros, em todas as extensões.

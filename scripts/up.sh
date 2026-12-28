@@ -64,19 +64,12 @@ reuse=1
 [ -n "${POSTGRES_PORT:-}" ] || reuse=0
 
 if [ "$reuse" = 1 ]; then
-  # Reusa se a porta estiver livre ou ocupada por algo NOSSO (pid desta copia,
-  # conferido por identidade — PID + inicio — para nao confundir com PID
-  # reutilizado — ou pelo postgres do projeto docker).
-  if ! port_is_free "$API_PORT"; then
-    pidfile_pertence_a_copia "$RUN_DIR/api.pid" || reuse=0
-  fi
-  if ! port_is_free "$WEB_PORT"; then
-    pidfile_pertence_a_copia "$RUN_DIR/web.pid" || reuse=0
-  fi
-  if ! port_is_free "$POSTGRES_PORT"; then
-    docker ps --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Names}}' 2>/dev/null \
-      | grep -q . || reuse=0
-  fi
+  # Reusa só se a porta estiver livre ou ocupada por algo NOSSO: pidfile desta
+  # copia (conferido por IDENTIDADE — marcador da copia + inicio do processo —
+  # para nao confundir com PID reutilizado) ou o postgres do projeto docker.
+  # Sem o marcador, um servidor alheio na porta faria o `up` anunciar sucesso e
+  # deixar a API morrer com EADDRINUSE.
+  portas_reaproveitaveis "$RUN_DIR" "$MARCA" "$PROJECT" "$API_PORT" "$WEB_PORT" "$POSTGRES_PORT" || reuse=0
 fi
 
 if [ "$reuse" = 1 ]; then
@@ -164,6 +157,15 @@ echo "==> subindo API, worker e front"
 start_bg "$RUN_DIR" "$LOG_DIR" api    "$ROOT/api" "$MARCA" npm run start
 start_bg "$RUN_DIR" "$LOG_DIR" worker "$ROOT/api" "$MARCA" npm run worker
 start_bg "$RUN_DIR" "$LOG_DIR" web    "$ROOT/web" "$MARCA" npm run dev
+
+# A API pode morrer logo depois de subir (porta ocupada, erro de config). Sem
+# esta checagem, um servidor alheio respondendo o /api/health faria o `up` sair
+# com sucesso mentindo — o pidfile diz se o processo vivo e mesmo desta copia.
+if ! pidfile_pertence_a_copia "$RUN_DIR/api.pid" "$MARCA"; then
+  echo "ERRO: a API nao subiu (o pidfile nao aponta para processo desta copia). Ultimas linhas do log:" >&2
+  tail -n 40 "$LOG_DIR/api.log" >&2 || true
+  exit 1
+fi
 
 echo "==> aguardando a API responder em http://localhost:$API_PORT/api/health"
 if ! wait_for_http "$API_PORT" "/api/health" 120; then

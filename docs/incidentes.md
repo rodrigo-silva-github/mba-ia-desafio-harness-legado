@@ -127,3 +127,28 @@ espera, sem `exec`, então o argv do processo é sempre
 `servico.sh BALCAO_COPIA=<slug> npm run start`. O caso (b) do teste pegou exatamente isso.
 
 **Commit:** `704b68d` (identidade por marcador da cópia).
+
+## 7. Proteção aplicada num caminho e esquecida no vizinho
+
+**O que aconteceu.** O marcador da cópia entrou no `down.sh` (que derruba) e no `start_bg` (que decide
+"já está no ar"), mas não na decisão de **portas** do `up.sh`, que continuava chamando
+`pidfile_pertence_a_copia` sem o marcador. Com um servidor alheio na porta e um pidfile gravando a
+identidade de início verdadeira dele, o `up` concluía "portas reaproveitadas", não subia a API (que
+morria em `EADDRINUSE`) e ainda assim saía com sucesso — o `/api/health` era respondido pelo servidor
+alheio.
+
+**Por que aconteceu.** A correção foi feita onde o sintoma apareceu (matar processo errado), não onde a
+mesma pergunta era feita de novo ("este pidfile é meu?"). Três lugares faziam a pergunta, dois foram
+atualizados — e o teste cobria exatamente os dois atualizados.
+
+**O que mudou.** A pergunta virou função (`portas_reaproveitaveis`, em `scripts/lib.sh`), chamada com o
+marcador: um lugar só responde se a porta é desta cópia, e quem perguntar depois passa por ele. O `up`
+também confere o pidfile da API logo após subir, para não anunciar sucesso com a API morta. O
+`scripts/testes-pidfile.sh` ganhou o caso (e), que planta um servidor alheio na porta e prova que o `up`
+aloca portas novas — e o caso pegou dois defeitos do próprio teste no caminho: o `$!` de uma função em
+segundo plano é o do subshell (o node ficava órfão segurando a porta) e a porta não é liberada na hora.
+
+**Lição.** Quando a mesma pergunta aparece em mais de um caminho, ela vira função antes da correção —
+senão o próximo caminho repete o defeito e o teste que cobre o caminho antigo não avisa.
+
+**Commit:** `bb3560a` (decisão de portas do `up` com o marcador).

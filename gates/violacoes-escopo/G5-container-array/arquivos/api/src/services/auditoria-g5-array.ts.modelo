@@ -1,0 +1,4 @@
+// Auditoria de escopo (G5): o alvo escondido num container literal.
+// `const embalado = [process]` nao pode esconder o acesso a `embalado[0].env`.
+const embalado = [process]
+export const leakedEnv = embalado[0].env.NODE_ENV
