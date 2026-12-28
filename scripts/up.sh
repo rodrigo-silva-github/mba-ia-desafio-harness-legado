@@ -174,6 +174,16 @@ if ! wait_for_http "$API_PORT" "/api/health" 120; then
   exit 1
 fi
 
+# O health check sozinho nao prova quem respondeu: um servidor alheio na porta
+# responde igual. Depois da espera, conferimos que o processo vivo da API ainda
+# e' desta copia — se a nossa morreu no meio, o pidfile aponta para processo
+# morto (ou alheio) e o `up` nao pode sair com sucesso.
+if ! pidfile_pertence_a_copia "$RUN_DIR/api.pid" "$MARCA"; then
+  echo "ERRO: a API respondeu, mas o pidfile nao aponta para processo desta copia — quem respondeu nao foi a nossa API." >&2
+  tail -n 20 "$LOG_DIR/api.log" >&2 || true
+  exit 1
+fi
+
 echo "==> aguardando o front responder em http://localhost:$WEB_PORT"
 if ! wait_for_http "$WEB_PORT" "/" 120; then
   echo "ERRO: o front nao respondeu. Ultimas linhas do log:" >&2

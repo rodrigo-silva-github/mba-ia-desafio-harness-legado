@@ -27,7 +27,8 @@
 #   (d) COLISAO de inicio: processo vivo SEM o marcador, com o pidfile gravando a
 #       identidade de inicio VERDADEIRA dele, NAO e tratado como desta copia;
 #   (e) a decisao de PORTAS do up (`portas_reaproveitaveis`) nao reaproveita
-#       porta ocupada por servidor alheio — so por processo desta copia.
+#       porta ocupada por servidor alheio — so por processo desta copia. Cobre
+#       tambem listener so em IPv6 (`::1`), que a API (bind em `::`) ocupa igual.
 #
 # Sai com codigo != 0 se qualquer caso falhar.
 set -uo pipefail
@@ -277,6 +278,44 @@ fi
 FILHO_E="$(pgrep -P "$NOSSO_E" 2>/dev/null | head -1 || true)"
 kill -9 "$NOSSO_E" 2>/dev/null || true
 [ -n "$FILHO_E" ] && kill -9 "$FILHO_E" 2>/dev/null || true
+
+# --- variante IPv6 -----------------------------------------------------------
+# Listener SO em IPv6 (`::1`). A API sobe com `app.listen(porta)`, que faz bind
+# em `::` e colide com ele, entao a ocupacao tem de ser vista nas DUAS familias:
+# conferir apenas 127.0.0.1 dizia "livre" e o `up` reaproveitava a porta.
+esperar_porta_v6() { # <porta> — espera a porta ficar ocupada em ::1
+  local i=0
+  while node -e 'const s=require("net").createServer();s.on("error",()=>process.exit(1));s.on("listening",()=>{s.close();process.exit(0)});s.listen(Number(process.argv[1]),"::1")' "$1" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -gt 200 ] && return 1
+    sleep 0.05
+  done
+  return 0
+}
+
+PORTA_V6="$(porta_livre)"
+PORTA_SOLTA2="$(porta_livre)"
+rm -f "$RUN_DIR/api.pid" "$RUN_DIR/web.pid"
+node -e 'require("net").createServer(()=>{}).listen(Number(process.argv[1]),"::1")' "$PORTA_V6" >/dev/null 2>&1 &
+ALHEIO_V6=$!
+disown "$ALHEIO_V6" 2>/dev/null || true
+if esperar_porta_v6 "$PORTA_V6"; then
+  ok "servidor alheio escutando em [::1]:$PORTA_V6 (so IPv6)"
+else
+  falha "nao consegui ocupar a porta em IPv6; cenario invalido"
+fi
+if port_is_free "$PORTA_V6"; then
+  falha "port_is_free disse LIVRE com listener IPv6 na porta"
+else
+  ok "port_is_free enxerga a ocupacao IPv6 (bind em :: colidiria)"
+fi
+pidfile_write "$RUN_DIR/api.pid" "$ALHEIO_V6"
+if portas_reaproveitaveis "$RUN_DIR" "$MARCA" balcao-teste "$PORTA_V6" "$PORTA_SOLTA2" "$PORTA_SOLTA2"; then
+  falha "up reaproveitaria porta ocupada apenas em IPv6"
+else
+  ok "up NAO reaproveita porta ocupada apenas em IPv6"
+fi
+kill -9 "$ALHEIO_V6" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 printf '\n========================================\n'

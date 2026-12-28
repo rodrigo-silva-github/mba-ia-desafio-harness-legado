@@ -52,9 +52,22 @@ port_is_free() {
   [ -n "$port" ] || return 1
   node -e '
     const net = require("net");
-    const s = net.createServer();
-    s.on("error", () => process.exit(1));
-    s.listen(Number(process.argv[1]), "127.0.0.1", () => s.close(() => process.exit(0)));
+    const porta = Number(process.argv[1]);
+    // As duas familias: a API sobe com `app.listen(porta)`, que faz bind em `::`
+    // (todas as interfaces, IPv4 + IPv6). Um listener so em IPv6 (`::1`) ocupa a
+    // porta do mesmo jeito — checar apenas 127.0.0.1 diria "livre" e faria o `up`
+    // reaproveitar uma porta ocupada, com a API morrendo em EADDRINUSE.
+    const familias = ["127.0.0.1", "::1"];
+    const testar = (i) => {
+      if (i >= familias.length) process.exit(0);
+      const s = net.createServer();
+      s.on("error", (err) => {
+        if (err.code === "EADDRINUSE") process.exit(1);
+        testar(i + 1); // familia indisponivel nesta maquina: segue para a proxima
+      });
+      s.listen(porta, familias[i], () => s.close(() => testar(i + 1)));
+    };
+    testar(0);
   ' "$port"
 }
 
