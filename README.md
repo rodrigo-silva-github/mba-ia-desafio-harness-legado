@@ -106,12 +106,18 @@ container: `const e = [process]; e[0].env`, `const o = { p: process }; o.p.env`,
 **função que devolve um container do alvo**
 (`const criar = () => ({ nested: [process] }); criar().nested[0].env`) e parâmetro com valor padrão
 (`function f(x = process) { return x.env.X }`); G4/G6/G7/G8/G9 varrem a raiz de `api/` e `web/`;
-a G10 cobre `api/src` e `web/src` inteiros; a G11 varre a mesma lista de extensões. Seguir o caminho, em vez
+a G10 cobre `api/src` e `web/src` inteiros; a G11 varre a mesma lista de extensões. O fecho é **por escopo
+léxico**, não por arquivo: cada nome resolve no escopo mais interno que o declara, então um parâmetro
+`runtime` sombreia o alias de fora (`read(runtime: { env: string }) { return runtime.env }` não é acesso ao
+ambiente) e o alias de fora continua valendo do lado de dentro. O percurso do literal é estrutural, **sem teto
+de profundidade**, e a cadeia de ligações repete até parar de crescer — os dois tetos (profundidade e rodadas)
+são derivados do próprio arquivo, não números fixos: seguir o caminho, em vez
 de marcar a raiz do container, é o que mantém a regra precisa nos dois sentidos:
 `{ fonte: process, config: { env: 'modo-local' } }` acusa `wrapped.fonte.env` e **não** acusa
 `wrapped.config.env`, que não é acesso ao ambiente. O que **fica fora** é
-declarado, não escondido: fluxo entre funções (`f(process)`), chave dinâmica (`x[chave]`) e mutação de
-variável em outro escopo — análise interprocedural está fora do que um scanner de gate faz. O
+declarado, não escondido: fluxo entre funções (`f(process)`), chave dinâmica (`x[chave]`) e container que se
+refere a si mesmo além do teto de caminho derivado do arquivo (o conjunto de caminhos é infinito; o corte é
+**avisado**, nunca silencioso) — análise interprocedural está fora do que um scanner de gate faz. O
 `gates/verificar-escopo.sh` prova cada um desses escopos, no mesmo formato do `kit-gates/`, e cada caso pode
 trazer um **controle negativo** em `controle/` — um arquivo plantado junto que o gate **não** pode acusar —,
 para uma regra larga demais não passar no teste trocando falso negativo por falso positivo:

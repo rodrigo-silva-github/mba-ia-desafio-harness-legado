@@ -1,0 +1,95 @@
+// Auditoria de escopo (G5): CADEIA LONGA em ordem reversa.
+// Cada elo so' fica conhecido uma rodada depois do seguinte, entao o fecho
+// precisa de 30 rodadas para chegar em `f30`. Com teto fixo de rodadas (era
+// 25), a cadeia parava antes do fim e o acesso escapava.
+function f30() {
+  return f29()
+}
+function f29() {
+  return f28()
+}
+function f28() {
+  return f27()
+}
+function f27() {
+  return f26()
+}
+function f26() {
+  return f25()
+}
+function f25() {
+  return f24()
+}
+function f24() {
+  return f23()
+}
+function f23() {
+  return f22()
+}
+function f22() {
+  return f21()
+}
+function f21() {
+  return f20()
+}
+function f20() {
+  return f19()
+}
+function f19() {
+  return f18()
+}
+function f18() {
+  return f17()
+}
+function f17() {
+  return f16()
+}
+function f16() {
+  return f15()
+}
+function f15() {
+  return f14()
+}
+function f14() {
+  return f13()
+}
+function f13() {
+  return f12()
+}
+function f12() {
+  return f11()
+}
+function f11() {
+  return f10()
+}
+function f10() {
+  return f9()
+}
+function f9() {
+  return f8()
+}
+function f8() {
+  return f7()
+}
+function f7() {
+  return f6()
+}
+function f6() {
+  return f5()
+}
+function f5() {
+  return f4()
+}
+function f4() {
+  return f3()
+}
+function f3() {
+  return f2()
+}
+function f2() {
+  return f1()
+}
+function f1() {
+  return process
+}
+export const leakedEnv = f30().env.NODE_ENV
