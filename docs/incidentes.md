@@ -252,5 +252,5 @@ escrita à mão; o fecho repete até parar de crescer, com teto de rodadas propo
 **Lição.** Limite de análise ou é derivado do próprio arquivo, ou é declarado como limite — e teto de rodada
 que para em silêncio é pior que teto nenhum, porque o resultado sai incompleto com cara de completo.
 
-**Commits:** `c5d6e75` (fecho por escopo e tetos derivados do arquivo) e `a69a952` (atribuição escreve na
+**Commits:** `c5d6e75` (fecho por escopo e tetos derivados do arquivo) e `acc6a42` (atribuição escreve na
 variável do escopo em que ela vive).
