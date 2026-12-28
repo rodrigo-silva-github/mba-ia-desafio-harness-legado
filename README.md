@@ -133,7 +133,12 @@ cd api && npm run test:integration   # exigem um banco balcao_test migrado
 cd blackbox && npm ci && API_URL=<url-da-api-da-sua-copia> npm test   # caixa-preta
 ```
 
-A suíte caixa-preta é o contrato da API: rotas, corpos, status e códigos de erro não mudam.
+A suíte caixa-preta é o contrato da API: rotas, corpos, status e códigos de erro não mudam. Rode pelo
+script da própria suíte (`npm test`), **não** por `npx vitest run`: o script já passa
+`--no-file-parallelism`, e é assim de propósito — os 8 arquivos compartilham o mesmo banco, e em paralelo
+as asserções de contagem (`stats.test.ts`, `tickets.test.ts`) veem os chamados que os outros arquivos
+criaram no mesmo instante. Rodando em paralelo a suíte falha por interferência, não por defeito do app:
+medido na mesma cópia, `npm test` deu 51/51 em duas execuções e `npx vitest run` falhou nas duas.
 
 ## Decisões
 
