@@ -1,0 +1,4 @@
+// Auditoria de escopo (G5): alias do objeto process fora da config.
+// `Process` sem nome — o `const runtime = process` nao pode esconder o acesso.
+const runtime = process
+export const leakedEnv = runtime.env.NODE_ENV

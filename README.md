@@ -93,10 +93,11 @@ O script exige `git status` limpo, planta cada violação, roda os gates, confer
 o ID e o arquivo na mesma linha e desfaz tudo. Termina com código 0 só quando todas são barradas.
 
 **Escopo e extensões.** Toda regra varre **todas** as extensões de código (`.ts`, `.tsx`, `.js`,
-`.jsx`, `.mjs`, `.cjs`) nas pastas que descreve, e nenhuma pasta fixa fica fora: trocar a extensão ou
+`.jsx`, `.mjs`, `.cjs`, `.mts`, `.cts`) nas pastas que descreve, e nenhuma pasta fixa fica fora: trocar a extensão ou
 sair de `src/` não escapa da verificação. A G5 usa a árvore sintática do TypeScript (pega
 `process?.['env']`, `(process as any).env`, `const { env } = process`, `globalThis.process.env`,
-`import.meta['env']` e afins); G4/G6/G7/G8/G9 varrem a raiz de `api/` e `web/`; a G10 cobre
+`import.meta['env']`, `const runtime = process; runtime.env` e afins — inclusive
+**aliases**, com fecho transitivo dentro do arquivo); G4/G6/G7/G8/G9 varrem a raiz de `api/` e `web/`; a G10 cobre
 `api/src` e `web/src` inteiros. O `gates/verificar-escopo.sh` prova cada um desses escopos, no mesmo
 formato do `kit-gates/`:
 

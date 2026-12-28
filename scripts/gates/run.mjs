@@ -269,11 +269,6 @@ function nucleo(ts, node) {
   return n
 }
 
-function ehIdentificador(ts, node, texto) {
-  const n = nucleo(ts, node)
-  return !!n && ts.isIdentifier(n) && n.text === texto
-}
-
 /** Texto de um literal string, dobrando concatenações (`'en'+'v'` -> `env`). */
 function textoLiteral(ts, node) {
   const n = nucleo(ts, node)
@@ -287,22 +282,83 @@ function textoLiteral(ts, node) {
   return null
 }
 
-/** O nó é o objeto global `process` (inclusive via `globalThis.process`)? */
-function ehProcess(ts, node) {
+/** Identificador cujo texto está no conjunto (uso interno dos fechos de alias). */
+function ehIdentificadorEm(ts, node, nomes) {
+  const n = nucleo(ts, node)
+  return !!n && ts.isIdentifier(n) && nomes.has(n.text)
+}
+
+/** `const x = ...` ou `x = ...` -> par { nome, valor } quando a forma casa. */
+function parDeLigacao(ts, node) {
+  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+    return { nome: node.name.text, valor: node.initializer }
+  }
+  if (
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    ts.isIdentifier(nucleo(ts, node.left))
+  ) {
+    return { nome: nucleo(ts, node.left).text, valor: node.right }
+  }
+  return null
+}
+
+/**
+ * Fecho transitivo dos nomes ligados ao alvo DENTRO deste arquivo: pega
+ * `const runtime = process` e também `const a = process; const b = a`. O fecho
+ * repete até parar de crescer, então cadeias de alias de qualquer tamanho caem —
+ * é o que fecha o probe `const runtime = process; runtime.env.NODE_ENV`.
+ * (Alias só valem no arquivo em que foram escritos.)
+ */
+function fechoAlias(ts, sourceFile, ehBase, ctx = {}) {
+  const nomes = new Set()
+  const aceita = (node) => ehBase(ts, node, ctx) || ehIdentificadorEm(ts, node, nomes)
+  let mudou = true
+  while (mudou) {
+    mudou = false
+    const visitar = (node) => {
+      const par = parDeLigacao(ts, node)
+      if (par && aceita(par.valor) && !nomes.has(par.nome)) {
+        nomes.add(par.nome)
+        mudou = true
+      }
+      ts.forEachChild(node, visitar)
+    }
+    visitar(sourceFile)
+  }
+  return nomes
+}
+
+/** O nó é `globalThis` (ou um alias dele)? */
+function ehGlobalThis(ts, node, ctx = {}) {
+  const n = nucleo(ts, node)
+  if (!n || !ts.isIdentifier(n)) return false
+  return n.text === 'globalThis' || (ctx.glob ? ctx.glob.has(n.text) : false)
+}
+
+/**
+ * O nó é o objeto global `process`: direto, via `globalThis.process` /
+ * `globalThis['process']`, ou por qualquer alias do fecho (`const runtime = process`).
+ */
+function ehProcess(ts, node, ctx = {}) {
   const n = nucleo(ts, node)
   if (!n) return false
-  if (ts.isIdentifier(n)) return n.text === 'process'
-  if (ts.isPropertyAccessExpression(n) && n.name.text === 'process') return ehIdentificador(ts, n.expression, 'globalThis')
+  if (ts.isIdentifier(n)) return n.text === 'process' || (ctx.proc ? ctx.proc.has(n.text) : false)
+  if (ts.isPropertyAccessExpression(n) && n.name.text === 'process') return ehGlobalThis(ts, n.expression, ctx)
   if (ts.isElementAccessExpression(n) && textoLiteral(ts, n.argumentExpression) === 'process') {
-    return ehIdentificador(ts, n.expression, 'globalThis')
+    return ehGlobalThis(ts, n.expression, ctx)
   }
   return false
 }
 
-/** O nó é `import.meta`? */
-function ehImportMeta(ts, node) {
+/** O nó é `import.meta`, direto ou por alias (`const m = import.meta`)? */
+function ehImportMeta(ts, node, ctx = {}) {
   const n = nucleo(ts, node)
-  return !!n && ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword && n.name.text === 'meta'
+  if (!n) return false
+  if (ts.isMetaProperty(n)) {
+    return n.keywordToken === ts.SyntaxKind.ImportKeyword && n.name.text === 'meta'
+  }
+  return ts.isIdentifier(n) && (ctx.meta ? ctx.meta.has(n.text) : false)
 }
 
 /** Acessa `.env` / `['env']` (com ou sem optional chaining) no alvo dado? */
@@ -344,13 +400,19 @@ function usaEnvDe(ts, sourceFile, ehAlvo) {
   return achou
 }
 
-function analisaEnv(ts, alvo, excecao, ehAlvo) {
+function analisaEnv(ts, alvo, excecao, modo) {
   for (const abs of varrerArquivos(path.join(ROOT, alvo), EXTS_CODIGO)) {
     const r = rel(abs)
     if (r.startsWith(excecao)) continue
     const conteudo = readFileSync(abs, 'utf8')
     const sf = ts.createSourceFile(abs, conteudo, ts.ScriptTarget.Latest, true, scriptKindTs(ts, path.extname(abs)))
-    if (usaEnvDe(ts, sf, ehAlvo)) add('G5', r)
+    // O fecho de alias é por arquivo: `const runtime = process` num arquivo não
+    // vale em outro. `globalThis` primeiro porque o fecho de `process` o consulta.
+    const ctx = { glob: fechoAlias(ts, sf, ehGlobalThis) }
+    ctx.proc = fechoAlias(ts, sf, ehProcess, ctx)
+    ctx.meta = fechoAlias(ts, sf, ehImportMeta, ctx)
+    const ehAlvo = modo === 'meta' ? ehImportMeta : ehProcess
+    if (usaEnvDe(ts, sf, (t, n) => ehAlvo(t, n, ctx))) add('G5', r)
   }
 }
 
@@ -361,14 +423,14 @@ function gateG5() {
   if (!tsApi) {
     avisos.push('G5: pacote `typescript` não encontrado em api/node_modules — análise sintática impossível')
   } else {
-    analisaEnv(tsApi, 'api/src', 'api/src/config/', ehProcess)
+    analisaEnv(tsApi, 'api/src', 'api/src/config/', 'process')
   }
 
   const tsWeb = carregarTypeScript(path.join(ROOT, 'web'))
   if (!tsWeb) {
     avisos.push('G5: pacote `typescript` não encontrado em web/node_modules — análise sintática impossível')
   } else {
-    analisaEnv(tsWeb, 'web/src', 'web/src/config/', ehImportMeta)
+    analisaEnv(tsWeb, 'web/src', 'web/src/config/', 'meta')
   }
 
   registrar('G5', 'process.env / import.meta.env só na config', 'script próprio (TypeScript AST)', antes)

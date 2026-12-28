@@ -1,0 +1,4 @@
+// Auditoria de escopo (G13): fetch fora do cliente, num arquivo .cts.
+export function buscar() {
+  return fetch('/api/tickets')
+}

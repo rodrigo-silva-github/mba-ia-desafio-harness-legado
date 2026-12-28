@@ -12,7 +12,7 @@ const DIRETORIOS_IGNORADOS = new Set(['node_modules', '.git', 'dist', 'coverage'
  * de `api/src` ou `web/src` fora da verificação — só trocar de extensão não pode
  * ser um jeito de esconder uma violação.
  */
-export const EXTS_CODIGO = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']
+export const EXTS_CODIGO = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']
 
 /**
  * Varre uma pasta e devolve os caminhos absolutos dos arquivos com as extensões dadas.
