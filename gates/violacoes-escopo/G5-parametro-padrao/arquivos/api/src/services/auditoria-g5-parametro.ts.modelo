@@ -1,0 +1,6 @@
+// Auditoria de escopo (G5): PARAMETRO com valor padrao ligado ao alvo.
+// `function ler(x = process) { return x.env.X }` e' alias do alvo dentro do
+// arquivo; a forma de ligacao do nome nao pode esconder o acesso.
+export function lerModo(x: NodeJS.Process = process) {
+  return x.env.NODE_ENV
+}

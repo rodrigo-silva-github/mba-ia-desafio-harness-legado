@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Testa o ESCOPO das regras dos gates (G5, G8, G10, G12, G13).
 #
-# Planta exemplos que escapavam do comando de gates por causa do escopo (pasta
-# ou extensão varrida) — arquivos `.modelo`, aplicados só na hora do teste —,
-# roda os gates, confere se a violação aparece na lista final com o ID e o
-# arquivo na mesma linha e desfaz. Termina com o repositório limpo.
+# Planta exemplos que escapavam do comando de gates por causa do escopo (pasta,
+# extensão ou forma de escrita) — arquivos `.modelo`, aplicados só na hora do
+# teste —, roda os gates, confere se CADA violação plantada aparece na lista
+# final com o ID e o arquivo na mesma linha e desfaz. Termina com o repositório
+# limpo.
+#
+# Cada caso pode trazer também um CONTROLE NEGATIVO em `controle/`: um arquivo
+# plantado junto que o gate NÃO pode acusar. Sem ele, uma regra larga demais
+# passa no teste trocando o falso negativo por falso positivo — foi o que
+# aconteceu com o `.env` de uma propriedade irmã do container no G5.
 #
 # Uso:
 #   bash gates/verificar-escopo.sh          # todos
@@ -69,6 +75,7 @@ while IFS= read -r VDIR; do
   PROG="[$IDX/$TOTAL] $NOME"
 
   ARQ="$VDIR/arquivos"
+  CNT="$VDIR/controle"
   if [ ! -d "$ARQ" ]; then
     echo "$PROG ... PULADA (sem arquivos)"
     echo "PULADA|$NOME|" >> "$RESULTADOS"
@@ -76,24 +83,30 @@ while IFS= read -r VDIR; do
   fi
 
   PULAR=0
-  while IFS= read -r F; do
-    REL=${F#"$ARQ/"}
-    [ -e "$REPO/${REL%.modelo}" ] && PULAR=1
-  done < <(find "$ARQ" -type f -name '*.modelo')
+  for BASE in "$ARQ" "$CNT"; do
+    [ -d "$BASE" ] || continue
+    while IFS= read -r F; do
+      REL=${F#"$BASE/"}
+      [ -e "$REPO/${REL%.modelo}" ] && PULAR=1
+    done < <(find "$BASE" -type f -name '*.modelo')
+  done
   if [ "$PULAR" -eq 1 ]; then
     echo "$PROG ... PULADA (o repositório já tem esse arquivo)"
     echo "PULADA|$NOME|" >> "$RESULTADOS"
     continue
   fi
 
-  while IFS= read -r F; do
-    REL=${F#"$ARQ/"}
-    DEST="$REPO/${REL%.modelo}"
-    mkdir -p "$(dirname "$DEST")"
-    cp "$F" "$DEST"
-    ARQ_CRIADOS="$ARQ_CRIADOS$DEST
+  for BASE in "$ARQ" "$CNT"; do
+    [ -d "$BASE" ] || continue
+    while IFS= read -r F; do
+      REL=${F#"$BASE/"}
+      DEST="$REPO/${REL%.modelo}"
+      mkdir -p "$(dirname "$DEST")"
+      cp "$F" "$DEST"
+      ARQ_CRIADOS="$ARQ_CRIADOS$DEST
 "
-  done < <(find "$ARQ" -type f -name '*.modelo')
+    done < <(find "$BASE" -type f -name '*.modelo')
+  done
 
   bash scripts/gates.sh < /dev/null > "$LOGS/$NOME.log" 2>&1
   RC=$?
@@ -107,19 +120,44 @@ while IFS= read -r VDIR; do
   fi
   printf '%s\n' "$LIMPO" | grep -qw -- "$ID" && viu_id=1
 
+  # toda violação plantada (não só a citada no manifesto) tem de sair com o ID
+  FALTOU=""
+  while IFS= read -r F; do
+    REL=${F#"$ARQ/"}
+    ALVO=${REL%.modelo}
+    if ! printf '%s\n' "$LIMPO" | grep -F -- "$ALVO" | grep -qw -- "$ID"; then
+      FALTOU="${FALTOU:+$FALTOU, }$ALVO"
+    fi
+  done < <(find "$ARQ" -type f -name '*.modelo')
+
+  # nenhum controle negativo pode sair com o ID
+  ACUSADO=""
+  if [ -d "$CNT" ]; then
+    while IFS= read -r F; do
+      REL=${F#"$CNT/"}
+      ALVO=${REL%.modelo}
+      if printf '%s\n' "$LIMPO" | grep -F -- "$ALVO" | grep -qw -- "$ID"; then
+        ACUSADO="${ACUSADO:+$ACUSADO, }$ALVO"
+      fi
+    done < <(find "$CNT" -type f -name '*.modelo')
+  fi
+
+  DETALHE=""
   if [ "$RC" -eq 0 ]; then RES="NÃO BARRADA"
+  elif [ -n "$ACUSADO" ]; then RES="falso positivo"; DETALHE=" — acusou o controle: $ACUSADO"
+  elif [ -n "$FALTOU" ]; then RES="barrada em parte"; DETALHE=" — faltou: $FALTOU"
   elif [ "$mesma" -eq 1 ]; then RES="barrada"
   elif [ "$viu_termo" -eq 1 ] && [ "$viu_id" -eq 1 ]; then RES="fora do formato"
   elif [ "$viu_termo" -eq 1 ]; then RES="sem o ID"
   else RES="sem o arquivo"; fi
 
-  echo "$PROG ... $RES (código $RC)"
+  echo "$PROG ... $RES$DETALHE (código $RC)"
   echo "$RES|$NOME|" >> "$RESULTADOS"
 done < "$LISTA"
 
 echo
 echo "Resumo:"
-for R in "barrada" "fora do formato" "sem o ID" "sem o arquivo" "NÃO BARRADA" "PULADA"; do
+for R in "barrada" "falso positivo" "barrada em parte" "fora do formato" "sem o ID" "sem o arquivo" "NÃO BARRADA" "PULADA"; do
   N=$(grep -c "^$R|" "$RESULTADOS")
   [ "$N" -gt 0 ] && echo "  $R: $N"
 done

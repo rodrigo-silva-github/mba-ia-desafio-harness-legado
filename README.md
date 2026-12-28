@@ -98,13 +98,23 @@ sair de `src/` não escapa da verificação — a lista é **uma só** (`gates/r
 divergir entre scanners. A G5 usa a árvore sintática do TypeScript e resolve o alvo por fecho transitivo
 dentro do arquivo: `process?.['env']`, `(process as any).env`, `const { env } = process`,
 `globalThis.process.env`, `import.meta['env']`, alias (`const runtime = process; runtime.env`),
-**container literal** (`const e = [process]; e[0].env`, `const o = { p: process }; o.p.env`, inclusive
-aninhado — `const w = { nested: [process] }; w.nested[0].env`) e **função que
-devolve o alvo** (`const pega = () => process; pega().env`); G4/G6/G7/G8/G9 varrem a raiz de `api/` e `web/`;
-a G10 cobre `api/src` e `web/src` inteiros; a G11 varre a mesma lista de extensões. O que **fica fora** é
+**container literal** — guardando o **caminho** de cada alvo dentro do literal, não só o nome do
+container: `const e = [process]; e[0].env`, `const o = { p: process }; o.p.env`, aninhado
+(`const w = { nested: [process] }; w.nested[0].env`), propriedade abreviada
+(`const w = { fonte }; w.fonte.env`) e spread (`const w = { ...{ nested: [process] } }; w.nested[0].env`) —,
+**função que devolve o alvo** (`const pega = () => process; pega().env`, `function pega() { return process }`),
+**função que devolve um container do alvo**
+(`const criar = () => ({ nested: [process] }); criar().nested[0].env`) e parâmetro com valor padrão
+(`function f(x = process) { return x.env.X }`); G4/G6/G7/G8/G9 varrem a raiz de `api/` e `web/`;
+a G10 cobre `api/src` e `web/src` inteiros; a G11 varre a mesma lista de extensões. Seguir o caminho, em vez
+de marcar a raiz do container, é o que mantém a regra precisa nos dois sentidos:
+`{ fonte: process, config: { env: 'modo-local' } }` acusa `wrapped.fonte.env` e **não** acusa
+`wrapped.config.env`, que não é acesso ao ambiente. O que **fica fora** é
 declarado, não escondido: fluxo entre funções (`f(process)`), chave dinâmica (`x[chave]`) e mutação de
 variável em outro escopo — análise interprocedural está fora do que um scanner de gate faz. O
-`gates/verificar-escopo.sh` prova cada um desses escopos, no mesmo formato do `kit-gates/`:
+`gates/verificar-escopo.sh` prova cada um desses escopos, no mesmo formato do `kit-gates/`, e cada caso pode
+trazer um **controle negativo** em `controle/` — um arquivo plantado junto que o gate **não** pode acusar —,
+para uma regra larga demais não passar no teste trocando falso negativo por falso positivo:
 
 ```bash
 bash gates/verificar-escopo.sh        # todos os escopos

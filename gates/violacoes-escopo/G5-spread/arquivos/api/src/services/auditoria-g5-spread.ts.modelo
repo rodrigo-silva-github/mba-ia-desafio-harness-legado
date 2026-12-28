@@ -1,0 +1,5 @@
+// Auditoria de escopo (G5): SPREAD de objeto literal.
+// `{ ...{ nested: [process] } }` achata o container dentro do destino: os
+// caminhos de dentro valem no objeto de fora.
+const wrapped = { ...{ nested: [process] } }
+export const leakedEnv = wrapped.nested[0].env.NODE_ENV
