@@ -303,15 +303,36 @@ function parDeLigacao(ts, node) {
   return null
 }
 
-/** Literal de array/objeto que contém o alvo (ou um alias dele) em algum lugar. */
+/** Literal de array/objeto que contém o alvo (ou um alias dele), em qualquer profundidade. */
 function contemAlvo(ts, node, aceita) {
   const n = nucleo(ts, node)
   if (!n) return false
-  if (ts.isArrayLiteralExpression(n)) return n.elements.some((el) => aceita(el))
+  if (ts.isArrayLiteralExpression(n)) {
+    return n.elements.some((el) => aceita(el) || contemAlvo(ts, el, aceita))
+  }
   if (ts.isObjectLiteralExpression(n)) {
-    return n.properties.some((p) => ts.isPropertyAssignment(p) && aceita(p.initializer))
+    return n.properties.some(
+      (p) => ts.isPropertyAssignment(p) && (aceita(p.initializer) || contemAlvo(ts, p.initializer, aceita))
+    )
   }
   return false
+}
+
+/**
+ * A RAIZ da cadeia de acesso pertence a um container conhecido?
+ * `wrapped.nested[0]` -> raiz `wrapped`; `wrapped` -> `wrapped`. Sem isso,
+ * `const wrapped = { nested: [process] }; wrapped.nested[0].env` escapava —
+ * o container estava marcado, mas a leitura vinha por um caminho composto.
+ * (O caso é conservador de propósito: se o literal contém o alvo em algum
+ * lugar, ler `.env` a partir dele é acesso ao ambiente.)
+ */
+function raizEmCaixas(ts, node, caixas) {
+  if (!caixas) return false
+  let n = nucleo(ts, node)
+  while (n && (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n))) {
+    n = nucleo(ts, n.expression)
+  }
+  return !!n && ts.isIdentifier(n) && caixas.has(n.text)
 }
 
 /** Função que devolve o alvo: `() => process` ou `function () { return process }`. */
@@ -347,7 +368,7 @@ function fechoAlias(ts, sourceFile, ehBase, ctx = {}) {
   const aceita = (node) =>
     ehBase(ts, node, ctx) ||
     ehIdentificadorEm(ts, node, saida.aliases) ||
-    ehIdentificadorEm(ts, node, saida.caixas) ||
+    raizEmCaixas(ts, node, saida.caixas) ||
     ehChamadaDe(ts, node, saida.funcoes)
   let mudou = true
   while (mudou) {
@@ -390,14 +411,12 @@ function ehProcess(ts, node, ctx = {}) {
   if (!n) return false
   if (ts.isIdentifier(n)) {
     return (
-      n.text === 'process' ||
-      (ctx.proc ? ctx.proc.has(n.text) : false) ||
-      (ctx.caixas ? ctx.caixas.has(n.text) : false)
+      n.text === 'process' || (ctx.proc ? ctx.proc.has(n.text) : false) || raizEmCaixas(ts, n, ctx.caixas)
     )
   }
   if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
-    const base = nucleo(ts, n.expression)
-    if (base && ts.isIdentifier(base) && ctx.caixas && ctx.caixas.has(base.text)) return true
+    // `embalado[0]`, `embalado.p`, `embalado.nested[0]` — a raiz e' o container.
+    if (raizEmCaixas(ts, n, ctx.caixas)) return true
   }
   if (ehChamadaDe(ts, n, ctx.funcoes)) return true
   if (ts.isPropertyAccessExpression(n) && n.name.text === 'process') return ehGlobalThis(ts, n.expression, ctx)
@@ -418,13 +437,10 @@ function ehImportMeta(ts, node, ctx = {}) {
     return n.keywordToken === ts.SyntaxKind.ImportKeyword && n.name.text === 'meta'
   }
   if (ts.isIdentifier(n)) {
-    return (
-      (ctx.meta ? ctx.meta.has(n.text) : false) || (ctx.metaCaixas ? ctx.metaCaixas.has(n.text) : false)
-    )
+    return (ctx.meta ? ctx.meta.has(n.text) : false) || raizEmCaixas(ts, n, ctx.metaCaixas)
   }
   if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
-    const base = nucleo(ts, n.expression)
-    if (base && ts.isIdentifier(base) && ctx.metaCaixas && ctx.metaCaixas.has(base.text)) return true
+    if (raizEmCaixas(ts, n, ctx.metaCaixas)) return true
   }
   return ehChamadaDe(ts, n, ctx.metaFuncoes)
 }

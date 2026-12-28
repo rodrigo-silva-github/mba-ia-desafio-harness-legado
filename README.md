@@ -98,7 +98,8 @@ sair de `src/` não escapa da verificação — a lista é **uma só** (`gates/r
 divergir entre scanners. A G5 usa a árvore sintática do TypeScript e resolve o alvo por fecho transitivo
 dentro do arquivo: `process?.['env']`, `(process as any).env`, `const { env } = process`,
 `globalThis.process.env`, `import.meta['env']`, alias (`const runtime = process; runtime.env`),
-**container literal** (`const e = [process]; e[0].env`, `const o = { p: process }; o.p.env`) e **função que
+**container literal** (`const e = [process]; e[0].env`, `const o = { p: process }; o.p.env`, inclusive
+aninhado — `const w = { nested: [process] }; w.nested[0].env`) e **função que
 devolve o alvo** (`const pega = () => process; pega().env`); G4/G6/G7/G8/G9 varrem a raiz de `api/` e `web/`;
 a G10 cobre `api/src` e `web/src` inteiros; a G11 varre a mesma lista de extensões. O que **fica fora** é
 declarado, não escondido: fluxo entre funções (`f(process)`), chave dinâmica (`x[chave]`) e mutação de
@@ -149,6 +150,12 @@ PIDs, logs, anexos). O Postgres sobe no projeto Docker da própria cópia
 (`docker compose -p balcao-<slug>`), o que dá um banco por cópia sem disputar porta no host. O
 `npm run down` mata os PIDs daquela cópia e derruba só o projeto Docker dela. O worker continua um
 processo separado da API, um por cópia.
+
+**Ocupação de porta se confere nas duas famílias.** `port_is_free` testa `127.0.0.1` **e** `::1`: a API
+sobe com `app.listen(porta)`, que faz bind em `::` (todas as interfaces), então um listener só em IPv6 já
+ocupa a porta — conferir apenas IPv4 fazia o `up` reaproveitar uma porta ocupada e anunciar sucesso com a
+API morta em `EADDRINUSE`. Pelo mesmo motivo, o `up` confere o pidfile da API **depois** do health check:
+quem respondeu aquele endereço pode não ser a nossa API.
 
 **Como as violações que já existiam foram corrigidas.** Sem mudar comportamento nenhum:
 a G4 saiu com uma raiz de composição (`api/src/app/container.ts`) que monta repositórios e serviços

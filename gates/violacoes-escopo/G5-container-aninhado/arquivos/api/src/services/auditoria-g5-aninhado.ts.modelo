@@ -1,0 +1,6 @@
+// Auditoria de escopo (G5): container ANINHADO — o alvo nao esta na raiz do
+// literal e a leitura vem por um caminho composto (`wrapped.nested[0]`).
+// Marcar so o nome da raiz nao bastava: a leitura passa por propriedade antes
+// de chegar ao elemento.
+const wrapped = { nested: [process] }
+export const leakedEnv = wrapped.nested[0].env.NODE_ENV
